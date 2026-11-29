@@ -11,6 +11,7 @@
 //! catalyst-bridge wpilog list --json
 //! catalyst-bridge wpilog pull <name>
 //! catalyst-bridge password <systemcore|roborio> [--clear]   (the new one on stdin)
+//! catalyst-bridge forget-robot [--json]   (after a reimage: its new SSH key is taken, 1.6.1)
 //! ```
 //!
 //! The shell by another name (`/usr/bin/catalyst-bridge` is a link to it),
@@ -98,6 +99,7 @@ pub enum Command {
     WpilogList { json: bool },
     WpilogPull { name: String },
     Password { kind: Kind, clear: bool },
+    ForgetRobot { json: bool },
     Help,
 }
 
@@ -108,7 +110,8 @@ pub const USAGE: &str = "usage: catalyst-bridge status --json
        catalyst-bridge diag --json
        catalyst-bridge wpilog list --json
        catalyst-bridge wpilog pull <name>
-       catalyst-bridge password <systemcore|roborio> [--clear]";
+       catalyst-bridge password <systemcore|roborio> [--clear]
+       catalyst-bridge forget-robot [--json]";
 
 pub fn parse(args: &[String]) -> Result<Command, String> {
     let words: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -205,6 +208,12 @@ pub fn parse(args: &[String]) -> Result<Command, String> {
                 _ => Err("password takes the robot's kind: systemcore or roborio".into()),
             }
         }
+        "forget-robot" => {
+            allow(&["--json"])?;
+            none_plain(&plain)?;
+            not_lines(false)?;
+            Ok(Command::ForgetRobot { json: has("--json") })
+        }
         "help" | "--help" | "-h" => Ok(Command::Help),
         other => Err(format!("no command {other}")),
     }
@@ -293,7 +302,42 @@ pub fn cli(args: &[String]) -> i32 {
         Command::WpilogList { json } => wpilog_list(&target, json),
         Command::WpilogPull { name } => wpilog_pull(&target, &name),
         Command::Password { kind, clear } => set_password(kind, clear),
+        Command::ForgetRobot { json } => forget_robot(&target, json),
     }
+}
+
+/// The robot's kept SSH keys forgotten, at every address it is looked for
+/// at, so the next deploy takes (and keeps) the key it has now.
+fn forget_robot(target: &probe::Target, json: bool) -> i32 {
+    let mut hosts = probe::candidates(target, None);
+    hosts.sort();
+    hosts.dedup();
+    let Some(file) = probe::known_hosts() else {
+        println!("no robot key was kept");
+        if json {
+            println!("{}", json!({ "ok": true, "forgot": [] }));
+        }
+        return 0;
+    };
+    let text = std::fs::read_to_string(&file).unwrap_or_default();
+    let (kept, gone) = probe::forget(&text, &hosts);
+    if !gone.is_empty() {
+        if let Err(e) = crate::sys::write_atomic(&file, kept.as_bytes()) {
+            println!("forget-robot failed: saving {}: {e}", file.display());
+            if json {
+                println!("{}", json!({ "ok": false, "error": format!("cannot save {}: {e}", file.display()) }));
+            }
+            return 1;
+        }
+    }
+    match gone.is_empty() {
+        true => println!("no robot key was kept"),
+        false => println!("forgot the robot's key at {}: the next deploy takes the one it has now", gone.join(", ")),
+    }
+    if json {
+        println!("{}", json!({ "ok": true, "forgot": gone }));
+    }
+    0
 }
 
 fn finish(out: &deploy::Outcome, json: bool, value: Value, words: &str) -> i32 {

@@ -137,6 +137,11 @@ pub fn run(target: &Target, follow: bool, lines: usize) -> i32 {
                 super::remember_kind(&host, k);
                 break;
             }
+            // Not the robot first met: say so once, and log in no further.
+            Ok(ran) if super::probe::key_changed(&ran.err) => {
+                print(&format!("catalyst-bridge: {}", super::probe::KEY_CHANGED));
+                return 1;
+            }
             _ => {}
         }
     }

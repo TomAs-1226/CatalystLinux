@@ -249,11 +249,15 @@ impl Login {
         Login { host: host.to_owned(), user: super::deploy::recipe(kind).user.to_owned(), password: password_for(kind, saved.as_deref()), key: installed_key() }
     }
 
-    /// dbclient, with no host key check (robots are reimaged; GradleRIO does
-    /// the same), the password from the environment rather than a prompt.
+    /// dbclient, the password from the environment rather than a prompt.
+    /// The robot's key is pinned on first contact (1.6.1): one `-y` takes a
+    /// key never seen and keeps it in `~/.ssh/known_hosts`, and refuses one
+    /// that changed, so nothing else answering at the robot's address is
+    /// handed the team's password. A reimaged robot is let in again by
+    /// `catalyst-bridge forget-robot` ([`KEY_CHANGED`] says so).
     fn command(&self, remote: &str) -> Command {
         let mut c = Command::new(ssh_program());
-        c.args(["-y", "-y", "-T"]);
+        c.args(["-y", "-T"]);
         if let Some(key) = &self.key {
             c.arg("-i").arg(key);
         }
@@ -332,6 +336,52 @@ impl Login {
         child.kill().ok();
         Ok(child.wait().ok().and_then(|s| s.code()).unwrap_or(0))
     }
+}
+
+/// What a deploy says when the robot's key is not the one first met.
+pub const KEY_CHANGED: &str = "the robot's SSH key changed since the handheld first met it. If the robot was reimaged, run `catalyst-bridge forget-robot` and deploy again; if not, something else may be answering at its address";
+
+/// dbclient's words for a host whose key is not the one it kept
+/// ("ssh-ed25519 host key mismatch for 10.58.5.2 !").
+pub fn key_changed(err: &str) -> bool {
+    err.to_ascii_lowercase().contains("host key mismatch")
+}
+
+/// Where dbclient keeps the keys it has met: `~/.ssh/known_hosts` of whoever
+/// runs it (`/data/catalyst-host` for the service).
+pub fn known_hosts() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(|home| Path::new(&home).join(".ssh/known_hosts"))
+}
+
+/// `known_hosts` without the lines for `hosts` (a line's first field: a
+/// name, `[name]:port`, or several of those with commas), and which of
+/// `hosts` had one.
+pub fn forget(text: &str, hosts: &[String]) -> (String, Vec<String>) {
+    let name_of = |field: &str| -> String {
+        let f = field.trim();
+        match f.strip_prefix('[').and_then(|r| r.split_once(']')) {
+            Some((name, _)) => name.to_owned(),
+            None => f.to_owned(),
+        }
+    };
+    let mut kept = String::new();
+    let mut gone: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let first = line.split_whitespace().next().unwrap_or("");
+        let names: Vec<String> = first.split(',').map(name_of).collect();
+        let matched: Vec<&String> = hosts.iter().filter(|h| names.iter().any(|n| n == *h)).collect();
+        if matched.is_empty() || line.trim_start().starts_with('#') {
+            kept.push_str(line);
+            kept.push('\n');
+        } else {
+            for h in matched {
+                if !gone.contains(h) {
+                    gone.push(h.clone());
+                }
+            }
+        }
+    }
+    (kept, gone)
 }
 
 /// An SSH client's words for a login it was refused, as opposed to a robot

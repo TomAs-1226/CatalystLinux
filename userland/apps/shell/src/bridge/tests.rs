@@ -15,6 +15,28 @@ fn args(line: &str) -> Vec<String> {
     line.split_whitespace().map(str::to_owned).collect()
 }
 
+// ------------------------------------------------------ the robot's key ---
+
+#[test]
+fn a_changed_robot_key_is_named_and_forget_robot_drops_only_its_lines() {
+    // dbclient's own words when a kept key and the robot's differ.
+    assert!(probe::key_changed("\n\nssh-ed25519 host key mismatch for 10.58.5.2 !\nFingerprint is SHA256:x\nExpected SHA256:y"));
+    assert!(!probe::key_changed("Permission denied (publickey,password)"));
+    assert!(probe::KEY_CHANGED.contains("catalyst-bridge forget-robot"));
+    // Its lines go at every address it is looked for at; others stay.
+    let text = "10.58.5.2 ssh-ed25519 AAAA1\nrobot.local ssh-ed25519 AAAA2\n[172.22.11.2]:22 ssh-rsa AAAA3\nother.host ssh-rsa AAAA4\nfoo,10.58.5.2 ssh-rsa AAAA5\n# a note\n";
+    let hosts = vec!["10.58.5.2".to_owned(), "robot.local".to_owned(), "172.22.11.2".to_owned()];
+    let (kept, gone) = probe::forget(text, &hosts);
+    assert_eq!(kept, "other.host ssh-rsa AAAA4\n# a note\n");
+    assert_eq!(gone, vec!["10.58.5.2", "robot.local", "172.22.11.2"]);
+    // Nothing kept: nothing to forget, the file as it was.
+    assert_eq!(probe::forget("other.host ssh-rsa AAAA4\n", &hosts), ("other.host ssh-rsa AAAA4\n".to_owned(), Vec::new()));
+    assert_eq!(parse(&args("forget-robot --json")), Ok(Command::ForgetRobot { json: true }));
+    assert_eq!(parse(&args("forget-robot")), Ok(Command::ForgetRobot { json: false }));
+    assert!(parse(&args("forget-robot --follow")).is_err());
+    assert!(parse(&args("forget-robot 10.58.5.2")).is_err());
+}
+
 // -------------------------------------------------------------- arguments ---
 
 #[test]

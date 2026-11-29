@@ -546,6 +546,11 @@ pub fn connect(target: &Target, hint: Option<Kind>, say: &mut dyn FnMut(&str)) -
                 return Ok(Connected { ssh: Ssh { login, recipe: r }, layout: parse_layout(&ran.out) });
             }
             Ok(ran) if ran.code == 41 => {}
+            // Not the robot first met (or the same one, reimaged): no other
+            // login is tried, and nothing is sent to it.
+            Ok(ran) if probe::key_changed(&ran.err) => {
+                return Err(Outcome { robot: Some(host), ..Outcome::failed(Stage::Connect, probe::KEY_CHANGED) });
+            }
             Ok(ran) if probe::refused_login(&ran.err) => {
                 why = format!("the robot at {host} refused the login as {} (set its password with `catalyst-bridge password {}`)", r.user, kind.name());
             }
