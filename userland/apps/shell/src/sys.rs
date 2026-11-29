@@ -150,7 +150,7 @@ pub fn address(interface: &str) -> Option<String> {
 /// An interface's IPv4 address, asked of the kernel directly: this is read
 /// every few seconds while a page shows it, so no program is started for it.
 #[cfg(target_os = "linux")]
-fn ipv4(interface: &str) -> Option<String> {
+pub fn ipv4(interface: &str) -> Option<String> {
     let mut list: *mut libc::ifaddrs = std::ptr::null_mut();
     if unsafe { libc::getifaddrs(&mut list) } != 0 {
         return None;
@@ -172,7 +172,7 @@ fn ipv4(interface: &str) -> Option<String> {
 }
 
 #[cfg(not(target_os = "linux"))]
-fn ipv4(_interface: &str) -> Option<String> {
+pub fn ipv4(_interface: &str) -> Option<String> {
     None
 }
 

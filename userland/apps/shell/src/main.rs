@@ -20,6 +20,7 @@
 //! catalyst-shell --audio-shots <dir>   music's sound: spatial, AirPods, the equalizer, bit-perfect USB
 //! catalyst-shell --clip-shots <dir>   the clipboard's history, quick capture, copy mode, to PNG
 //! catalyst-shell clip …           the clipboard for scripts (`catalyst-clip`, a link to this)
+//! catalyst-bridge …               the Catalyst bridge's robot side (a link to this; bridge/mod.rs)
 //! catalyst-shell --widget-shots <dir>    every widget at each size, and Home showing them
 //! catalyst-shell --assistant-shots <dir>  the assistant's tasks, briefings and memory, to PNG
 //! catalyst-shell --mech-shots <dir>     Mech's calculators, dark and light, at each text size
@@ -60,6 +61,7 @@ mod apps;
 mod apriltags;
 mod batteries;
 mod brand;
+mod bridge;
 mod burst;
 mod camera;
 mod camkit;
@@ -102,6 +104,7 @@ mod flow;
 mod gpu;
 mod graphs;
 mod help;
+mod hostpair;
 mod keysheet;
 mod hex;
 mod http;
@@ -486,6 +489,12 @@ fn main() {
         let rest = if called.as_deref() == Some("catalyst-clip") { &args[..] } else { &args[1..] };
         std::process::exit(clipboard::serve::cli(rest));
     }
+    // `catalyst-bridge` (a link to this, 1.6.0): the robot's side for
+    // Catalyst Code on the iPad. Nothing of the shell starts: no display,
+    // fonts, sound or camera.
+    if called.as_deref() == Some("catalyst-bridge") {
+        std::process::exit(bridge::cli(&args));
+    }
     // Detail mode's merge (burst.rs), started by catalyst-camera at idle
     // priority with the burst's frames: no window, no settings, just the
     // merge, and it ends.
@@ -745,6 +754,11 @@ fn main() {
     #[cfg(not(target_arch = "aarch64"))]
     if let Some(dir) = value("--gallery-shots") {
         return phonegallery::shots::shots(std::path::Path::new(&dir));
+    }
+    // Catalyst Code's pairing page, dark and light at each text size (1.6.0).
+    #[cfg(not(target_arch = "aarch64"))]
+    if let Some(dir) = value("--ipad-shots") {
+        return hostpair::shots(std::path::Path::new(&dir));
     }
     #[cfg(not(target_arch = "aarch64"))]
     if let Some(dir) = value("--camera-shots") {

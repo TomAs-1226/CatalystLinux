@@ -234,13 +234,20 @@ mod download_tests {
 
 /// One HTTP GET returning JSON. The agent always sends a Content-Length.
 pub fn get(host: &str, path: &str) -> Result<Value, String> {
+    // A full snapshot takes the agent a few hundred ms to sample.
+    get_within(host, path, Duration::from_millis(1500), Duration::from_secs(6))
+}
+
+/// As [`get`], waiting no longer than `connect` for the robot to answer and
+/// `read` for each piece of the reply: catalyst-bridge's status, which must
+/// never wait over a second.
+pub fn get_within(host: &str, path: &str, connect: Duration, read: Duration) -> Result<Value, String> {
     let addr = (host, PORT).to_socket_addrs().ok().and_then(|mut a| a.next()).ok_or("cannot resolve the robot")?;
-    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_millis(1500)).map_err(|e| match e.kind() {
+    let mut stream = TcpStream::connect_timeout(&addr, connect).map_err(|e| match e.kind() {
         std::io::ErrorKind::ConnectionRefused => "agent not installed on the robot".to_string(),
         _ => "no answer from the robot".to_string(),
     })?;
-    // A full snapshot takes the agent a few hundred ms to sample.
-    stream.set_read_timeout(Some(Duration::from_secs(6))).ok();
+    stream.set_read_timeout(Some(read)).ok();
     stream.set_write_timeout(Some(Duration::from_secs(2))).ok();
     // One write, so the request leaves as one packet.
     let request = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nAccept: application/json\r\nConnection: close\r\n\r\n");

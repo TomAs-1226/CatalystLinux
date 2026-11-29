@@ -3122,6 +3122,8 @@ enum Item {
     FromComputer,
     /// Settings › Computer companion: a page of its own (companion.rs).
     CompanionSection,
+    /// Settings › Catalyst Code: the iPad's pairing code (hostpair.rs, 1.6.0).
+    CatalystCodeSection,
     // Appearance.
     ThemeChoice,
     Mode,
@@ -3274,7 +3276,7 @@ fn nearest_hue(accent: bezel::Accent) -> u8 {
 
 /// Where everything in Settings is, for search: what it is called, the
 /// section it is in, and its place there (none: the section itself).
-const SETTING_PLACES: [(&str, Item, Option<usize>); 99] = [
+const SETTING_PLACES: [(&str, Item, Option<usize>); 101] = [
     ("Robot settings", Item::RobotSection, None),
     ("Open Robot on link", Item::RobotSection, Some(0)),
     ("Match report after a match", Item::RobotSection, Some(1)),
@@ -3369,6 +3371,8 @@ const SETTING_PLACES: [(&str, Item, Option<usize>); 99] = [
     ("USB", Item::UsbSection, None),
     ("Computer companion", Item::CompanionSection, None),
     ("Pair a computer", Item::CompanionSection, Some(1)),
+    ("Catalyst Code", Item::CatalystCodeSection, None),
+    ("Pair the iPad", Item::CatalystCodeSection, None),
     ("Help", Item::Help, None),
     ("Take the tour", Item::Help, Some(0)),
     ("Keyboard shortcuts", Item::Help, Some(1)),
@@ -3439,6 +3443,9 @@ pub fn open_setting(index: usize) -> Box<dyn Screen> {
     if section == Item::CompanionSection {
         return Box::new(crate::companion::CompanionScreen::new().at(place.unwrap_or(0)));
     }
+    if section == Item::CatalystCodeSection {
+        return Box::new(crate::hostpair::PairScreen::new());
+    }
     if section == Item::MusicSection {
         return Box::new(crate::music::MusicSettings::new().at(place.unwrap_or(0)));
     }
@@ -3471,7 +3478,7 @@ impl SettingsApp {
         use Item::*;
         Self::page(
             "Settings",
-            vec![RobotSection, Appearance, TextSection, HomeSection, Display, LockSection, StandBySection, BatterySection, Network, SoundSection, BluetoothSection, MusicSection, PhotosSection, CameraSection, NameSection, UsbSection, CompanionSection, KeysSection, OnDeviceModel, OfflineDictation, VoiceCommands, Access, UpdateSection, Help, About, FromComputer],
+            vec![RobotSection, Appearance, TextSection, HomeSection, Display, LockSection, StandBySection, BatterySection, Network, SoundSection, BluetoothSection, MusicSection, PhotosSection, CameraSection, NameSection, UsbSection, CompanionSection, CatalystCodeSection, KeysSection, OnDeviceModel, OfflineDictation, VoiceCommands, Access, UpdateSection, Help, About, FromComputer],
         )
     }
 
@@ -3663,6 +3670,7 @@ impl SettingsApp {
                 ("UnitV".into(), words, lit)
             }
             CompanionSection => section("Computer companion", crate::companion::summary()),
+            CatalystCodeSection => section("Catalyst Code", crate::hostpair::summary()),
             Mode => ("Mode".into(), (if g.tokens.tone == bezel::Tone::Light { "light" } else { "dark" }).into(), true),
             AccentColor => ("Accent".into(), g.accent.name().into(), true),
             HomeScreen => ("Home screen".into(), g.home.name().into(), true),
@@ -4015,6 +4023,7 @@ impl Screen for SettingsApp {
             Key::Enter | Key::Right if item == Item::MusicSection => return Nav::Push(Box::new(crate::music::MusicSettings::new())),
             Key::Enter | Key::Right if item == Item::PhotosSection => return Nav::Push(Box::new(crate::photolog::PhotoSettings::new())),
             Key::Enter | Key::Right if item == Item::CompanionSection => return Nav::Push(Box::new(crate::companion::CompanionScreen::new())),
+            Key::Enter | Key::Right if item == Item::CatalystCodeSection => return Nav::Push(Box::new(crate::hostpair::PairScreen::new())),
             // Lower voltage, switched on: what it does, and a restart to try it.
             Key::Enter | Key::Right if item == Item::Undervolt && crate::power::undervolt().asks_to_try() => return Nav::Push(Box::new(crate::power::TryUndervolt::new())),
             Key::Enter | Key::Right if item == Item::KeyboardLesson => return Nav::Push(Box::new(crate::setup::Setup::lesson())),

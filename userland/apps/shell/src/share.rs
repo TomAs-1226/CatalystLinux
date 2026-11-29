@@ -95,6 +95,8 @@ enum Item {
     Team(u32),
     /// The album, on a phone's browser.
     Photos,
+    /// Catalyst Code on the iPad: its pairing code (hostpair.rs).
+    Ipad,
 }
 
 pub struct Share {
@@ -110,6 +112,10 @@ impl Share {
             items.push(Item::Wifi(ssid, secret));
         }
         items.push(Item::Photos);
+        // Where the handheld has Catalyst Code's host (and in the simulator).
+        if std::path::Path::new("/usr/bin/catalyst-host").exists() || !crate::sys::on_handheld() {
+            items.push(Item::Ipad);
+        }
         items.push(Item::Text);
         items.push(Item::Link);
         let address = ["wlan0", "eth0"].iter().find_map(|i| crate::sys::address(i).filter(|a| a.contains('.')));
@@ -183,6 +189,7 @@ impl Screen for Share {
                     }
                     Some(Item::Ssh(address)) => Code::new("SSH", &format!("ssh://root@{address}"), &format!("ssh root@{address}")),
                     Some(Item::Photos) => return Nav::Push(Box::new(crate::phonegallery::GalleryScreen::new(cx.settings))),
+                    Some(Item::Ipad) => return Nav::Push(Box::new(crate::hostpair::PairScreen::new())),
                     Some(Item::Team(team)) => {
                         let url = format!("https://www.thebluealliance.com/team/{team}");
                         Code::new("The Blue Alliance", &url, &format!("team {team} on The Blue Alliance"))
@@ -215,6 +222,7 @@ impl Screen for Share {
                 Item::Ssh(address) => ("SSH to here".to_owned(), address.clone()),
                 Item::Team(team) => ("Team page".to_owned(), format!("frc{team}")),
                 Item::Photos => ("Photos".to_owned(), "on a phone".to_owned()),
+                Item::Ipad => ("Catalyst Code".to_owned(), "pair the iPad".to_owned()),
             };
             let value = g.text.fit(&value, &g.ty.label, r.w * 0.55);
             g.row(r, &name, &value, t.dim, i == self.list.focus);
