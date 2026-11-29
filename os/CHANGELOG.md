@@ -10,6 +10,16 @@ A section starts `## <version>`, optionally `· <date>`. `### ` groups its
 lines; each line is a `- ` bullet, short and in plain words. Anything before
 the first section (this introduction) is not shown.
 
+## 1.6.0
+
+The handheld becomes Catalyst Code's bridge to the robot.
+
+### Catalyst Code
+- The iPad's Catalyst Code reaches the handheld through catalyst-host, always on as its own unprivileged user, over Tailscale, Wi-Fi or USB-C. Pair it from Settings › Catalyst Code (or Share): scan the code with the iPad.
+- Deploy a team's code to the Systemcore or roboRIO between matches: the jar is copied, swapped in with one rename, checked within 20 seconds, and the last one put back on its own if the robot doesn't come up.
+- The robot's status, diagnostics, live console and match logs, for the iPad.
+- A team that changed the Systemcore's password sets it once on the handheld.
+
 ## 1.5.2
 
 Truer colour, and every photo made from several frames.
