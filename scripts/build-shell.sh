@@ -65,3 +65,8 @@ for bin in "${APPS[@]}"; do
 	cp "$CARGO_TARGET_DIR/$TARGET/release/$bin" "$BUILD/out/apps/"
 	ls -l "$BUILD/out/apps/$bin"
 done
+
+# catalyst-host, Catalyst Code's host (the Catalyst bridge, 1.6.0), from the
+# copy of Catalyst Code on this machine: skipped with a warning when there
+# is none, and the image is built without it.
+bash "$HERE/scripts/build-host.sh"

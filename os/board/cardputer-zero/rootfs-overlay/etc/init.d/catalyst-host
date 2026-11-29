@@ -1,0 +1,51 @@
+#!/sbin/openrc-run
+# catalyst-host, Catalyst Code's host (1.6.0, the Catalyst bridge): the iPad
+# reaches the handheld through it, over Tailscale, Wi-Fi or the USB cable, to
+# run catalyst-bridge (deploy, logs, diagnostics) and terminals here. Always
+# on, supervised: if it ever exits it comes back.
+#
+# It runs as the catalyst user, never as root: the host has no privilege
+# drop of its own, and a paired iPad's terminal is a shell as whoever runs
+# it. That user owns only its home (/data/catalyst-host: the token,
+# certificate and job folders), the projects (/data/code) and the deploy
+# lock (/run/catalyst-bridge); it reads the robot's address as everyone may.
+# Ping is the one thing set up for it as root, below.
+
+description="Catalyst Code's host, for the iPad (the Catalyst bridge)"
+supervisor=supervise-daemon
+command=/usr/bin/catalyst-host
+# Two worker threads, not one per core: it waits on the network, and every
+# thread's stack is memory the 512 MB handheld keeps for the shell.
+command_args="serve --trust-tailnet --root /data/code --threads 2"
+command_user="catalyst:catalyst"
+directory=/data/code
+# Respawned two seconds after any exit, with no limit: a crash costs
+# seconds, not the event (BRIDGE.md, "Always supervised").
+respawn_delay=2
+respawn_max=0
+# HOME holds its state; SHELL is what its jobs and terminals run; where the
+# robot's address and the match logs are, for catalyst-bridge.
+supervise_daemon_args="--env HOME=/data/catalyst-host --env SHELL=/bin/sh --env CATALYST_CONF=/data/catalyst/robot --env CATALYST_LOGS=/data/logs"
+# Its output is not kept: the host prints the pairing link, token and all,
+# as it starts. Only its errors are, on /data.
+output_log=/dev/null
+error_log=/data/catalyst-host/host.err.log
+
+depend() {
+	need catalyst-early
+	after catalyst-late catalyst-net catalyst-wifi catalyst-tailscale catalyst-usb
+}
+
+start_pre() {
+	checkpath -d -o catalyst:catalyst -m 0700 /data/catalyst-host || return 1
+	checkpath -d -o catalyst:catalyst -m 0755 /data/code || return 1
+	# The deploy lock, so two deploys never overlap.
+	checkpath -d -o catalyst:catalyst -m 0755 /run/catalyst-bridge || return 1
+	[ -f /data/catalyst-host/host.err.log ] && mv -f /data/catalyst-host/host.err.log /data/catalyst-host/host.err.prev.log
+	# catalyst-bridge's ping (the robot's round trip): an ICMP datagram
+	# socket, which the kernel lets only the groups in this range open. Only
+	# the catalyst group is added; root pings as it always has.
+	gid=$(id -g catalyst 2>/dev/null)
+	[ -n "$gid" ] && echo "$gid $gid" >/proc/sys/net/ipv4/ping_group_range 2>/dev/null
+	return 0
+}

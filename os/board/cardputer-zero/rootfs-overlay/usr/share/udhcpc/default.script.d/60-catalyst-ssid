@@ -1,0 +1,19 @@
+#!/bin/sh
+# Run by udhcpc's script after each DHCP event: the Wi-Fi network's name,
+# kept where catalyst-bridge (which runs as the catalyst user, and cannot ask
+# wpa_supplicant itself) reads it for its status. Gone when the address is.
+[ "${interface:-}" = wlan0 ] || exit 0
+FILE=/run/catalyst/wlan0.ssid
+case "${1:-}" in
+bound | renew)
+	mkdir -p /run/catalyst
+	ssid=$(wpa_cli -p /run/wpa_supplicant -i wlan0 status 2>/dev/null | sed -n 's/^ssid=//p')
+	if [ -n "$ssid" ]; then
+		printf '%s\n' "$ssid" >"$FILE.new" && chmod 0644 "$FILE.new" && mv -f "$FILE.new" "$FILE"
+	fi
+	;;
+deconfig | leasefail | nak)
+	rm -f "$FILE"
+	;;
+esac
+exit 0

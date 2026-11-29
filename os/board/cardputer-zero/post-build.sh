@@ -25,6 +25,18 @@ install -D -m 0755 "$UI_BIN" "$TARGET_DIR/usr/bin/catalyst-ui"
 install -D -m 0755 "$PLAY_BIN" "$TARGET_DIR/usr/bin/catalyst-play"
 # Catalyst Companion's side: the Windows app finds, pairs with and talks to it.
 install -D -m 0755 "$COMPANION_BIN" "$TARGET_DIR/usr/bin/catalyst-companiond"
+# The Catalyst bridge (1.6.0): catalyst-bridge, the robot's side for Catalyst
+# Code on the iPad, is the shell by another name; catalyst-host, Catalyst
+# Code's own host, is built from a copy of Catalyst Code on the build
+# machine (scripts/build-host.sh) and left out, with its service, without it.
+ln -sf catalyst-shell "$TARGET_DIR/usr/bin/catalyst-bridge"
+HOST_BIN="$BUILD/out/catalyst-host"
+if [ -x "$HOST_BIN" ]; then
+	install -D -m 0755 "$HOST_BIN" "$TARGET_DIR/usr/bin/catalyst-host"
+else
+	rm -f "$TARGET_DIR/usr/bin/catalyst-host"
+	echo "post-build: warning: no catalyst-host built (scripts/build-host.sh, CATALYST_HOST_SRC): the image has catalyst-bridge but no host for the iPad" >&2
+fi
 # The key the app catalogue is signed with: without it the catalogue
 # installs nothing (scripts/pack-catalogue.sh makes one).
 if [ ! -s "$TARGET_DIR/etc/catalyst/apps.pub" ]; then
@@ -63,7 +75,8 @@ for f in etc/init.d/catalyst-early etc/init.d/catalyst-shell etc/init.d/catalyst
 	usr/sbin/catalyst-usb usr/sbin/catalyst-power usr/sbin/catalyst-time usr/share/udhcpc/default.script.d/50-catalyst-time \
 	usr/libexec/catalyst/git-credential etc/init.d/catalyst-tailscale usr/sbin/catalyst-tailscale \
 	etc/init.d/catalyst-zram etc/init.d/catalyst-audio usr/sbin/catalyst-audio etc/init.d/catalyst-bluetooth usr/sbin/catalyst-bluetooth \
-	etc/init.d/catalyst-companion etc/init.d/catalyst-serial usr/sbin/catalyst-grove; do
+	etc/init.d/catalyst-companion etc/init.d/catalyst-serial usr/sbin/catalyst-grove \
+	etc/init.d/catalyst-host usr/share/udhcpc/default.script.d/60-catalyst-ssid; do
 	chmod 0755 "$TARGET_DIR/$f"
 done
 mkdir -p "$TARGET_DIR/data"
@@ -120,7 +133,7 @@ done
 #   sysinit   /sys and /dev
 #   boot      catalyst-early (panel and key drivers, storage), catalyst-shell
 #   default   catalyst-late (clock, hotplug, log), sound, network, Wi-Fi, SSH, USB, Tailscale,
-#             Bluetooth, serial login
+#             Bluetooth, serial login, catalyst-host
 #
 # The shell is on screen before anything in "default" starts. Buildroot's
 # stock set (two dozen services meant for a general machine, several of which
@@ -144,6 +157,11 @@ link default catalyst-tailscale
 link default catalyst-zram
 link default catalyst-bluetooth
 link default catalyst-companion
+# Catalyst Code's host, for the iPad: always on, as the catalyst user, when
+# the image has it.
+if [ -x "$TARGET_DIR/usr/bin/catalyst-host" ]; then
+	link default catalyst-host
+fi
 # The Grove port's login, only while the port is the console (not the smart
 # camera's): catalyst-serial, in place of the plain agetty.ttyAMA0.
 link default catalyst-serial
