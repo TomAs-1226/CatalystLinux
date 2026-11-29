@@ -10,6 +10,14 @@ A section starts `## <version>`, optionally `· <date>`. `### ` groups its
 lines; each line is a `- ` bullet, short and in plain words. Anything before
 the first section (this introduction) is not shown.
 
+## 1.6.1
+
+A safer bridge to the robot.
+
+### Catalyst Code
+- The handheld remembers the robot's SSH key the first time it connects. If another device answers at the robot's address later, deploys and logs stop before the team's password is sent, and say why.
+- Reimaged the robot? Run `catalyst-bridge forget-robot`, then deploy again: the new key is kept from then on.
+
 ## 1.6.0
 
 The handheld becomes Catalyst Code's bridge to the robot.
