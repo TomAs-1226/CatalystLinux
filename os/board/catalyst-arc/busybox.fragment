@@ -1,0 +1,18 @@
+# On top of Buildroot's BusyBox configuration.
+# ifplugd: told by the kernel when a network cable goes in or out, instead of
+# a script asking every two seconds.
+CONFIG_IFPLUGD=y
+# The system log kept in a small ring in memory (read it with `logread`),
+# rather than a growing file.
+CONFIG_FEATURE_IPC_SYSLOG=y
+CONFIG_FEATURE_IPC_SYSLOG_BUFFER_SIZE=64
+CONFIG_LOGREAD=y
+CONFIG_FEATURE_LOGREAD_REDUCED_LOCKING=y
+# ntpd: the clock set from the network once one with a way out is joined
+# (catalyst-time, after DHCP). Only the client: no time server, no config file.
+CONFIG_NTPD=y
+# CONFIG_FEATURE_NTPD_SERVER is not set
+# CONFIG_FEATURE_NTPD_CONF is not set
+# udhcpd: hands the computer its address when the Arc is a USB network
+# adapter to it (the USB-C port, catalyst-usb).
+CONFIG_UDHCPD=y

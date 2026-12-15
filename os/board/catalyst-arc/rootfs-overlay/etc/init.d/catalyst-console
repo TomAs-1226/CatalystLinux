@@ -1,0 +1,17 @@
+#!/sbin/openrc-run
+# The login on the debug UART (UART0, pins 123/124: ttyS0 at 1,500,000 baud,
+# 8N1), as root with no password: reaching it takes the board in hand. The
+# speed is the kernel console's, kept as it is (getty's 0).
+
+description="Serial login on the debug UART"
+supervisor=supervise-daemon
+command=/sbin/getty
+command_args_foreground="-L 0 ttyS0 vt100"
+pidfile=/run/catalyst-console.pid
+respawn_period=60
+
+depend() {
+	after catalyst-early
+	keyword -prefix
+	provide getty
+}

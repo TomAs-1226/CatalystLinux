@@ -1,0 +1,55 @@
+#!/sbin/openrc-run
+# SSH, on unless switched off ("catalyst-ssh-toggle off"): the Arc has no
+# screen to switch it on from. Logins are key-only (-s): public keys go in
+# /data/ssh/authorized_keys. A file named authorized_keys on the card's boot
+# drive (the FAT partition a computer sees when the card is put in it) is
+# added to them at each start, so a key can be put on the card from Windows
+# before it ever goes in the board.
+
+description="Dropbear SSH"
+
+depend() {
+	need catalyst-early
+	after catalyst-late
+}
+
+BOOT_DEV=/dev/mmcblk0p1
+BOOT_MNT=/run/catalyst-boot
+KEYS=/data/ssh/authorized_keys
+
+# Keys from the boot drive that are not there yet.
+take_boot_keys() {
+	mkdir -p "$BOOT_MNT"
+	mount -t vfat -o ro "$BOOT_DEV" "$BOOT_MNT" 2>/dev/null || return 0
+	if [ -s "$BOOT_MNT/authorized_keys" ]; then
+		touch "$KEYS"
+		tr -d '\r' <"$BOOT_MNT/authorized_keys" | while IFS= read -r line; do
+			case "$line" in '' | '#'*) continue ;; esac
+			grep -qxF "$line" "$KEYS" || echo "$line" >>"$KEYS"
+		done
+		chmod 600 "$KEYS"
+	fi
+	umount "$BOOT_MNT"
+}
+
+start() {
+	if [ -e /data/catalyst/ssh-disabled ]; then
+		einfo "SSH is switched off"
+		return 0
+	fi
+	ebegin "Starting SSH"
+	mkdir -p /data/ssh
+	chmod 700 /data/ssh
+	take_boot_keys
+	[ -e /data/ssh/host_ed25519 ] || dropbearkey -t ed25519 -f /data/ssh/host_ed25519 >/dev/null 2>&1
+	/usr/sbin/dropbear -R -r /data/ssh/host_ed25519 -s -P /run/dropbear.pid
+	eend $?
+}
+
+stop() {
+	[ -e /run/dropbear.pid ] || return 0
+	ebegin "Stopping SSH"
+	start-stop-daemon -K -q -p /run/dropbear.pid
+	rm -f /run/dropbear.pid
+	eend 0
+}

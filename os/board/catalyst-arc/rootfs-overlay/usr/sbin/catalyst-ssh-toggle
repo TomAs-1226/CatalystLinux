@@ -1,0 +1,21 @@
+#!/bin/sh
+# catalyst-ssh-toggle on|off|status   (SSH is on unless switched off)
+case "$1" in
+on)
+	rm -f /data/catalyst/ssh-disabled
+	# restart, not start: the service counts as started even while SSH is off.
+	rc-service catalyst-ssh restart
+	;;
+off)
+	mkdir -p /data/catalyst
+	touch /data/catalyst/ssh-disabled
+	rc-service catalyst-ssh stop
+	;;
+status)
+	[ -e /data/catalyst/ssh-disabled ] && echo off || echo on
+	;;
+*)
+	echo "usage: $0 on|off|status" >&2
+	exit 2
+	;;
+esac

@@ -1,0 +1,130 @@
+# Catalyst Arc: on top of Rockchip's rk3506_defconfig (arch/arm/configs).
+#
+# The rule: what boots the board and talks to what is soldered on it is
+# built in; what might be plugged into the USB-A port is a module, loaded
+# when it appears. Everything for a screen, sound, a battery, a PMIC, Wi-Fi
+# and Bluetooth goes: the Arc has none of them.
+
+# rk3506_defconfig builds with -Werror; a newer compiler than Rockchip's
+# finds new warnings in a 6.1 kernel, which are not this board's to fix.
+# CONFIG_WERROR is not set
+
+# --- the console: plain 8250 on UART0 (ttyS0), not Rockchip's FIQ debugger ---
+# CONFIG_FIQ_DEBUGGER is not set
+CONFIG_SERIAL_8250=y
+CONFIG_SERIAL_8250_CONSOLE=y
+CONFIG_SERIAL_8250_DW=y
+CONFIG_SERIAL_EARLYCON=y
+
+# --- the root filesystem, on the microSD card, with no initramfs ---
+CONFIG_MMC=y
+CONFIG_MMC_DW=y
+CONFIG_MMC_DW_ROCKCHIP=y
+CONFIG_EXT4_FS=y
+# The boot partition, which catalyst-ssh reads keys from.
+CONFIG_VFAT_FS=y
+CONFIG_NLS_CODEPAGE_437=y
+CONFIG_NLS_ISO8859_1=y
+# CONFIG_BLK_DEV_INITRD is not set
+
+# --- Ethernet: the GMAC and the LAN8720A ---
+CONFIG_STMMAC_ETH=y
+CONFIG_STMMAC_PLATFORM=y
+CONFIG_DWMAC_ROCKCHIP=y
+CONFIG_PHYLIB=y
+CONFIG_SMSC_PHY=y
+# CONFIG_MOTORCOMM_PHY is not set
+
+# --- USB: OTG0 a device (the USB-C port), OTG1 a host (the USB-A port) ---
+CONFIG_USB=y
+CONFIG_USB_GADGET=y
+CONFIG_USB_DWC2=y
+CONFIG_USB_DWC2_DUAL_ROLE=y
+CONFIG_PHY_ROCKCHIP_INNO_USB2=y
+CONFIG_CONFIGFS_FS=y
+CONFIG_USB_CONFIGFS=y
+CONFIG_USB_CONFIGFS_NCM=y
+CONFIG_USB_CONFIGFS_ACM=y
+CONFIG_USB_CONFIGFS_SERIAL=y
+# What a robot plugs into the USB-A port: drives, serial adapters, USB
+# Ethernet, cameras' serial consoles.
+CONFIG_USB_STORAGE=m
+CONFIG_SCSI=m
+CONFIG_BLK_DEV_SD=m
+CONFIG_USB_ACM=m
+CONFIG_USB_SERIAL=m
+CONFIG_USB_SERIAL_GENERIC=y
+CONFIG_USB_SERIAL_FTDI_SIO=m
+CONFIG_USB_SERIAL_CP210X=m
+CONFIG_USB_SERIAL_CH341=m
+CONFIG_USB_SERIAL_PL2303=m
+CONFIG_USB_USBNET=m
+CONFIG_USB_NET_CDCETHER=m
+CONFIG_USB_NET_CDC_NCM=m
+CONFIG_USB_NET_AX8817X=m
+CONFIG_USB_NET_AX88179_178A=m
+CONFIG_USB_RTL8152=m
+CONFIG_USB_HID=m
+CONFIG_HID_GENERIC=m
+
+# --- CAN FD on CAN0 ---
+CONFIG_CAN=y
+CONFIG_CAN_RAW=y
+CONFIG_CAN_BCM=m
+CONFIG_CAN_GW=m
+CONFIG_CAN_DEV=y
+CONFIG_CAN_NETLINK=y
+CONFIG_CAN_CALC_BITTIMING=y
+CONFIG_CAN_RK3576=y
+
+# --- SPI1 (the IMU and the FLOW header), I2C0 (Qwiic) ---
+CONFIG_SPI=y
+CONFIG_SPI_ROCKCHIP=y
+CONFIG_SPI_SPIDEV=y
+CONFIG_I2C=y
+CONFIG_I2C_CHARDEV=y
+CONFIG_I2C_RK3X=y
+CONFIG_IIO=y
+CONFIG_IIO_BUFFER=y
+CONFIG_IIO_TRIGGERED_BUFFER=y
+CONFIG_IIO_ST_LSM6DSX=m
+
+# --- GPIO lines by name (libgpiod), the status LED, the ADC, the die temperature ---
+CONFIG_GPIOLIB=y
+CONFIG_GPIO_CDEV=y
+CONFIG_NEW_LEDS=y
+CONFIG_LEDS_CLASS=y
+CONFIG_LEDS_GPIO=y
+CONFIG_LEDS_TRIGGERS=y
+CONFIG_LEDS_TRIGGER_HEARTBEAT=y
+CONFIG_LEDS_TRIGGER_TIMER=y
+CONFIG_LEDS_TRIGGER_DEFAULT_ON=y
+CONFIG_ROCKCHIP_SARADC=y
+CONFIG_ROCKCHIP_THERMAL=y
+CONFIG_WATCHDOG=y
+CONFIG_DW_WATCHDOG=y
+
+# --- compressed swap in memory (catalyst-zram) ---
+CONFIG_SWAP=y
+CONFIG_ZRAM=m
+CONFIG_CRYPTO_LZ4=m
+
+# --- what the Arc does not have ---
+# CONFIG_DRM is not set
+# CONFIG_FB is not set
+# CONFIG_ROCKCHIP_MULTI_RGA is not set
+# CONFIG_PHY_ROCKCHIP_INNO_DSIDPHY is not set
+# CONFIG_SOUND is not set
+# CONFIG_BT is not set
+# CONFIG_WLAN is not set
+# CONFIG_WL_ROCKCHIP is not set
+# CONFIG_RFKILL is not set
+# CONFIG_MFD_RK808 is not set
+# CONFIG_REGULATOR_RK801 is not set
+# CONFIG_BATTERY_RK816 is not set
+# CONFIG_RTC_DRV_HYM8563 is not set
+# CONFIG_KEYBOARD_MATRIX is not set
+# CONFIG_SENSOR_DEVICE is not set
+# CONFIG_ROCKCHIP_DSMC is not set
+# CONFIG_ROCKCHIP_DSMC_SLAVE is not set
+# CONFIG_ROCKCHIP_FLEXBUS_DAC is not set

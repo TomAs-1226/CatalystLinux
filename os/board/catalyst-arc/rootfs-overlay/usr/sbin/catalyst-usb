@@ -1,0 +1,160 @@
+#!/bin/sh
+# catalyst-usb both|network|serial|off   choose, and apply now
+# catalyst-usb apply|down|status          the saved choice: apply it, take it down, say it
+#
+# What the Arc is to a computer its USB-C port is plugged into:
+#   both     (the default) a network adapter and a serial port at once
+#   network  a network adapter only: the Arc at 192.168.7.1, the computer
+#            given 192.168.7.2 (no route or DNS, so its own internet stays)
+#   serial   a serial port only, with a login on it (/dev/ttyGS0 here; COMx
+#            on Windows, /dev/ttyACM0 on Linux)
+#   off      nothing
+# Made with the kernel's USB gadget framework (configfs) on OTG0, which the
+# device tree sets as a device, so a choice takes effect at once. The choice
+# is kept in /data/catalyst/usb-mode and applied at every start by the
+# catalyst-usb service.
+set -u
+
+G=/sys/kernel/config/usb_gadget/catalyst
+MODE_FILE=/data/catalyst/usb-mode
+ADDR=192.168.7.1
+RUN=/run/catalyst-usb
+
+udc() { ls /sys/class/udc 2>/dev/null | head -n 1; }
+
+saved() {
+	m=$(cat "$MODE_FILE" 2>/dev/null)
+	case "$m" in both | network | serial | off) echo "$m" ;; *) echo both ;; esac
+}
+
+down() {
+	# The login on the serial port, and its respawning loop.
+	if [ -e "$RUN.getty" ]; then
+		kill "$(cat "$RUN.getty")" 2>/dev/null
+		rm -f "$RUN.getty"
+	fi
+	fuser -k /dev/ttyGS0 >/dev/null 2>&1
+	if [ -e "$RUN.dhcp" ]; then
+		kill "$(cat "$RUN.dhcp")" 2>/dev/null
+		rm -f "$RUN.dhcp"
+	fi
+	ip link set usb0 down 2>/dev/null
+	[ -d "$G" ] || return 0
+	echo "" >"$G/UDC" 2>/dev/null
+	for link in "$G"/configs/c.1/*; do
+		[ -L "$link" ] && rm -f "$link"
+	done
+	rmdir "$G/configs/c.1/strings/0x409" "$G/configs/c.1" 2>/dev/null
+	for f in "$G"/functions/*; do
+		[ -d "$f" ] && rmdir "$f" 2>/dev/null
+	done
+	rmdir "$G/strings/0x409" "$G" 2>/dev/null
+	return 0
+}
+
+# The board's serial number (from the chip's OTP, through cpuinfo), or a stand-in.
+board_serial() {
+	s=$(sed -n 's/^Serial[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo)
+	echo "${s:-catalystarc}"
+}
+
+make_gadget() {
+	mountpoint -q /sys/kernel/config || mount -t configfs none /sys/kernel/config || return 1
+	[ -n "$(udc)" ] || { echo "no USB device controller" >&2; return 1; }
+	mkdir -p "$G/strings/0x409" "$G/configs/c.1/strings/0x409" || return 1
+	echo 0x1d6b >"$G/idVendor"  # the Linux Foundation
+	echo 0x0104 >"$G/idProduct" # its multifunction composite gadget
+	echo 0x0100 >"$G/bcdDevice"
+	echo 0x0200 >"$G/bcdUSB"
+	# A composite device with interface associations, so Windows loads a
+	# driver for each function (NCM's and the serial port's) without asking.
+	echo 0xEF >"$G/bDeviceClass"
+	echo 0x02 >"$G/bDeviceSubClass"
+	echo 0x01 >"$G/bDeviceProtocol"
+	board_serial >"$G/strings/0x409/serialnumber"
+	echo "Catalyst Linux" >"$G/strings/0x409/manufacturer"
+	echo "Catalyst Arc" >"$G/strings/0x409/product"
+	echo "Catalyst Arc" >"$G/configs/c.1/strings/0x409/configuration"
+	echo 100 >"$G/configs/c.1/MaxPower"
+}
+
+add_network() {
+	mkdir -p "$G/functions/ncm.usb0" || return 1
+	# The same addresses every time, so the computer keeps its settings for it.
+	tail=$(board_serial | tail -c 7)
+	case "$tail" in *[!0-9a-fA-F]* | '') tail=000001 ;; esac
+	[ "${#tail}" -eq 6 ] || tail=000001
+	pair=$(echo "$tail" | sed 's/\(..\)\(..\)\(..\)/\1:\2:\3/')
+	echo "02:ca:7a:$pair" >"$G/functions/ncm.usb0/dev_addr"
+	echo "06:ca:7a:$pair" >"$G/functions/ncm.usb0/host_addr"
+	ln -s "$G/functions/ncm.usb0" "$G/configs/c.1/"
+}
+
+add_serial() {
+	mkdir -p "$G/functions/acm.usb0" && ln -s "$G/functions/acm.usb0" "$G/configs/c.1/"
+}
+
+start_network() {
+	i=0
+	while [ ! -e /sys/class/net/usb0 ] && [ $i -lt 5 ]; do
+		sleep 1
+		i=$((i + 1))
+	done
+	ip addr flush dev usb0 2>/dev/null
+	ip addr add "$ADDR/24" dev usb0 && ip link set usb0 up || return 1
+	cat >"$RUN.udhcpd.conf" <<CONF
+interface usb0
+start 192.168.7.2
+end 192.168.7.2
+max_leases 1
+option subnet 255.255.255.0
+lease_file $RUN.leases
+pidfile $RUN.dhcp
+CONF
+	touch "$RUN.leases"
+	udhcpd "$RUN.udhcpd.conf"
+}
+
+start_serial() {
+	# A login on the port, again after each logout.
+	(
+		trap 'exit 0' TERM
+		while :; do
+			getty -L 115200 ttyGS0 vt100
+			sleep 1
+		done
+	) </dev/null >/dev/null 2>&1 &
+	echo $! >"$RUN.getty"
+}
+
+apply() {
+	down
+	mode=$(saved)
+	[ "$mode" = off ] && return 0
+	make_gadget || return 1
+	case "$mode" in both | network) add_network || return 1 ;; esac
+	case "$mode" in both | serial) add_serial || return 1 ;; esac
+	udc >"$G/UDC" || return 1
+	case "$mode" in both | network) start_network || return 1 ;; esac
+	case "$mode" in both | serial) start_serial ;; esac
+	return 0
+}
+
+case "${1:-}" in
+both | network | serial | off)
+	mkdir -p /data/catalyst
+	echo "$1" >"$MODE_FILE"
+	apply || { down; exit 1; }
+	;;
+apply) apply ;;
+down) down ;;
+status)
+	state=$(cat /sys/class/udc/*/state 2>/dev/null | head -n 1)
+	case "$state" in configured) link=connected ;; *) link="not connected" ;; esac
+	echo "$(saved) $link"
+	;;
+*)
+	echo "usage: $0 both|network|serial|off|apply|down|status" >&2
+	exit 2
+	;;
+esac

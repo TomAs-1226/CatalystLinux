@@ -1,0 +1,351 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * Catalyst Arc: RK3506G2 (3x Cortex-A7, 128 MB DDR3L in the package), booting
+ * from microSD. Built against Rockchip's 6.1 kernel (armbian/linux-rockchip
+ * rk-6.1-rkr7.2), whose rk3506.dtsi this includes.
+ *
+ * Pin numbers in the comments are the QFN-128 package pins, as in the Arc's
+ * schematic (CatalystArc tools/design4.py). Nothing here has run on a board
+ * yet: see the README's "Catalyst Arc" section for what is and is not known.
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/leds/common.h>
+#include <dt-bindings/pinctrl/rockchip.h>
+#include "rk3506.dtsi"
+
+/ {
+	model = "Catalyst Arc";
+	compatible = "catalyst,arc", "rockchip,rk3506";
+
+	aliases {
+		ethernet0 = &gmac1;
+		mmc0 = &mmc;
+		serial0 = &uart0;
+	};
+
+	chosen {
+		stdout-path = "serial0:1500000n8";
+	};
+
+	/*
+	 * 128 MB from 0, less the first MiB, which OP-TEE (loaded at 0x1000 by
+	 * U-Boot's SPL) keeps. U-Boot rewrites this node from what it measured;
+	 * it says the same.
+	 */
+	memory@100000 {
+		device_type = "memory";
+		reg = <0x00100000 0x07f00000>;
+	};
+
+	/* No PMIC: every rail is a fixed regulator on the board. */
+	vcc5v0_sys: regulator-5v0-sys {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc5v0_sys";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <5000000>;
+		regulator-max-microvolt = <5000000>;
+	};
+
+	vcc_3v3: regulator-3v3 {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc_3v3";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		vin-supply = <&vcc5v0_sys>;
+	};
+
+	vcc_1v8: regulator-1v8 {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc_1v8";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		vin-supply = <&vcc_3v3>;
+	};
+
+	/* Status LED, red, on when the line is high (pin 100, GPIO1_B5). */
+	leds {
+		compatible = "gpio-leds";
+		pinctrl-names = "default";
+		pinctrl-0 = <&status_led_pin>;
+
+		led-status {
+			color = <LED_COLOR_ID_RED>;
+			function = LED_FUNCTION_STATUS;
+			gpios = <&gpio1 RK_PB5 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "heartbeat";
+			default-state = "on";
+		};
+	};
+};
+
+/*
+ * The core rail is fixed at 0.94 V, which holds the CPU to about 1.2 GHz:
+ * the faster operating points are left out.
+ */
+&cpu0_opp_table {
+	opp-1296000000 {
+		status = "disabled";
+	};
+
+	opp-1416000000 {
+		status = "disabled";
+	};
+
+	opp-1512000000 {
+		status = "disabled";
+	};
+
+	opp-1608000000 {
+		status = "disabled";
+	};
+};
+
+/*
+ * No display, so no boot logo region; and ramoops' region (0x83000) sits in
+ * the first MiB, which is OP-TEE's, not Linux's. Both go. (Deleted rather
+ * than disabled: the logo's placeholder shares unit address 0 with trust@0.)
+ */
+/delete-node/ &drm_logo;
+/delete-node/ &ramoops;
+
+/* Console: UART0 on pins 123 (RX, GPIO0_C7) and 124 (TX, GPIO0_C6), 1.5 Mbaud. */
+&uart0 {
+	status = "okay";
+};
+
+/*
+ * microSD, 4 bits (pins 35-41, GPIO3_A0..A5). The card holds the root
+ * filesystem, so it is treated as fixed: no card-detect polling, and no
+ * dependence on the detect switch's polarity (pin 42, GPIO2_C0, left as an
+ * input named SD_DET).
+ */
+&mmc {
+	bus-width = <4>;
+	max-frequency = <52000000>;
+	cap-sd-highspeed;
+	disable-wp;
+	no-sdio;
+	no-mmc;
+	non-removable;
+	pinctrl-names = "default";
+	pinctrl-0 = <&sdmmc_clk_pins &sdmmc_cmd_pins &sdmmc_bus4_pins>;
+	vmmc-supply = <&vcc_3v3>;
+	vqmmc-supply = <&vcc_3v3>;
+	status = "okay";
+};
+
+/*
+ * Ethernet: a LAN8720A on RMII1 (pins 26-34, GPIO3_A6..B6), PHY address 0.
+ * The PHY makes the 50 MHz reference from its own 25 MHz crystal and drives
+ * it into REFCLK (pin 32, GPIO3_B0), so the MAC takes its clock in. The PHY
+ * is reset by the board's RESET_N: no reset GPIO here.
+ */
+&gmac1 {
+	phy-mode = "rmii";
+	clock_in_out = "input";
+	phy-handle = <&rmii_phy0>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&eth_rmii1_miim_pins &eth_rmii1_tx_bus2_pins
+		     &eth_rmii1_rx_bus2_pins &eth_rmii1_clk_pins>;
+	status = "okay";
+};
+
+&mdio1 {
+	rmii_phy0: ethernet-phy@0 {
+		compatible = "ethernet-phy-ieee802.3-c22";
+		reg = <0>;
+	};
+};
+
+/*
+ * CAN FD: CAN0 through the RMIO matrix, TX on pin 5 (GPIO0_B5 = RM_IO13) and
+ * RX on pin 6 (GPIO0_B4 = RM_IO12). rk3506.dtsi describes the controller as
+ * classic CAN; the RK3576 driver runs the same controller in FD mode under
+ * its "-canfd" name, which is what this board is for.
+ */
+&can0 {
+	compatible = "rockchip,rk3506-canfd", "rockchip,rk3576-canfd";
+	pinctrl-names = "default";
+	pinctrl-0 = <&rm_io13_can0_tx &rm_io12_can0_rx>;
+	status = "okay";
+};
+
+/*
+ * SPI1 through the RMIO matrix: CLK pin 98 (GPIO1_B3 = RM_IO26), MOSI pin 106
+ * (GPIO1_C2 = RM_IO27), MISO pin 107 (GPIO1_C3 = RM_IO28). The chip selects
+ * are plain GPIOs: the IMU's on pin 104 (GPIO1_C0), the FLOW header's on
+ * pin 21 (GPIO0_A0).
+ */
+&spi1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&rm_io26_spi1_clk &rm_io27_spi1_mosi &rm_io28_spi1_miso>;
+	cs-gpios = <&gpio1 RK_PC0 GPIO_ACTIVE_LOW>, <&gpio0 RK_PA0 GPIO_ACTIVE_LOW>;
+	status = "okay";
+
+	/* LSM6DS3TR-C, interrupt INT1 on pin 105 (GPIO1_C1), push-pull, high. */
+	imu@0 {
+		compatible = "st,lsm6ds3tr-c";
+		reg = <0>;
+		spi-max-frequency = <10000000>;
+		spi-cpol;
+		spi-cpha;
+		interrupt-parent = <&gpio1>;
+		interrupts = <RK_PC1 IRQ_TYPE_LEVEL_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&imu_int_pin>;
+		vdd-supply = <&vcc_3v3>;
+		vddio-supply = <&vcc_3v3>;
+	};
+
+	/*
+	 * The FLOW header (an optical-flow sensor): no kernel driver, so its
+	 * port is /dev/spidev1.1 for a program to drive. Its interrupt (pin 20,
+	 * GPIO0_A1) is the line FLOW_INT on gpiochip0.
+	 */
+	flow@1 {
+		compatible = "rockchip,spidev";
+		reg = <1>;
+		spi-max-frequency = <2000000>;
+	};
+};
+
+/* Qwiic: I2C0 through the RMIO matrix, SCL pin 96 (RM_IO24), SDA pin 97 (RM_IO25). */
+&i2c0 {
+	clock-frequency = <400000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&rm_io24_i2c0_scl &rm_io25_i2c0_sda>;
+	status = "okay";
+};
+
+/*
+ * USB: OTG0 (pins 71/72) is the USB-C port, a device to a computer (the
+ * USB gadget: network and serial, set up by catalyst-usb). OTG1 (pins 73/74)
+ * is the USB-A port, a host; its 5 V comes through an always-on SY6280, so
+ * there is no VBUS switch to describe.
+ */
+&usb2phy {
+	status = "okay";
+};
+
+&u2phy_otg0 {
+	status = "okay";
+};
+
+&u2phy_otg1 {
+	status = "okay";
+};
+
+&usb20_otg0 {
+	dr_mode = "peripheral";
+	status = "okay";
+};
+
+&usb20_otg1 {
+	dr_mode = "host";
+	status = "okay";
+};
+
+/*
+ * SARADC, reference 1.8 V. IN0 BOOT_ADC (MASKROM strap), IN1 RECOVERY (the
+ * BOOT button to ground), IN2 VBAT through 100k/10k (x11), IN3 AIN through
+ * 47k/10k (x5.7).
+ */
+&saradc {
+	vref-supply = <&vcc_1v8>;
+	status = "okay";
+};
+
+/*
+ * The die temperature. Over-temperature resets through the CRU (mode 0), so
+ * no shutdown pin is muxed: RM_IO21, the vendor boards' TSADC_SHUT, is DI1
+ * here.
+ */
+&tsadc {
+	status = "okay";
+};
+
+/*
+ * Names for the lines, as libgpiod (gpioinfo, gpioget) shows them. DI1-DI8
+ * are the sensor ports, through a 74LVC245 that drives them push-pull: they
+ * stay inputs, with no pulls.
+ */
+&gpio0 {
+	gpio-line-names =
+		/* A0-A7 */
+		"FLOW_CS", "FLOW_INT", "", "", "", "", "", "",
+		/* B0-B7 */
+		"", "", "", "", "CAN0_RX", "CAN0_TX", "DI8", "DI7",
+		/* C0-C7 */
+		"DI6", "DI5", "DI4", "DI3", "DI2", "DI1", "UART0_TX", "UART0_RX",
+		/* D0-D7 */
+		"", "", "", "", "", "", "", "";
+};
+
+&gpio1 {
+	gpio-line-names =
+		/* A0-A7 */
+		"", "", "", "", "", "", "", "",
+		/* B0-B7 */
+		"", "QWIIC_SCL", "QWIIC_SDA", "SPI1_CLK", "", "STATUS_LED", "", "",
+		/* C0-C7 */
+		"IMU_CS", "IMU_INT", "SPI1_MOSI", "SPI1_MISO", "", "", "", "",
+		/* D0-D7 */
+		"", "", "", "", "", "", "", "";
+};
+
+&gpio2 {
+	gpio-line-names =
+		/* A0-A7 */
+		"", "", "", "", "", "", "", "",
+		/* B0-B7 */
+		"", "", "", "", "", "", "", "",
+		/* C0-C7 */
+		"SD_DET", "", "", "", "", "", "", "",
+		/* D0-D7 */
+		"", "", "", "", "", "", "", "";
+};
+
+/* Set once at boot (a pinctrl hog): the sensor ports and the other inputs as GPIOs. */
+&pinctrl {
+	pinctrl-names = "default";
+	pinctrl-0 = <&sensor_port_pins &flow_int_pin &sd_det_pin>;
+
+	catalyst-arc {
+		sensor_port_pins: sensor-port-pins {
+			rockchip,pins =
+				<0 RK_PC5 RK_FUNC_GPIO &pcfg_pull_none>,	/* DI1, pin 125 */
+				<0 RK_PC4 RK_FUNC_GPIO &pcfg_pull_none>,	/* DI2, pin 126 */
+				<0 RK_PC3 RK_FUNC_GPIO &pcfg_pull_none>,	/* DI3, pin 127 */
+				<0 RK_PC2 RK_FUNC_GPIO &pcfg_pull_none>,	/* DI4, pin 128 */
+				<0 RK_PC1 RK_FUNC_GPIO &pcfg_pull_none>,	/* DI5, pin 1 */
+				<0 RK_PC0 RK_FUNC_GPIO &pcfg_pull_none>,	/* DI6, pin 2 */
+				<0 RK_PB7 RK_FUNC_GPIO &pcfg_pull_none>,	/* DI7, pin 3 */
+				<0 RK_PB6 RK_FUNC_GPIO &pcfg_pull_none>;	/* DI8, pin 4 */
+		};
+
+		flow_int_pin: flow-int-pin {
+			rockchip,pins = <0 RK_PA1 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+
+		sd_det_pin: sd-det-pin {
+			rockchip,pins = <2 RK_PC0 RK_FUNC_GPIO &pcfg_pull_up>;
+		};
+
+		imu_int_pin: imu-int-pin {
+			rockchip,pins = <1 RK_PC1 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+
+		status_led_pin: status-led-pin {
+			rockchip,pins = <1 RK_PB5 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+	};
+};

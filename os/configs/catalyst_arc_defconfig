@@ -1,0 +1,106 @@
+# Catalyst Linux for the Catalyst Arc (RK3506G2: 3x Cortex-A7, 128 MB, 32-bit).
+# Headless: no shell, no display, sound, GPU or keyboard. What stays from the
+# CardputerZero's system: Buildroot, musl, OpenRC, a read-only root with
+# /data for what must last, the A/B card layout, and SSH.
+#
+# Built by scripts/build-arc-image.sh, which also fetches the two Rockchip
+# blobs this needs (see board/catalyst-arc/rkbin.mk).
+BR2_arm=y
+BR2_cortex_a7=y
+BR2_ARM_EABIHF=y
+BR2_ARM_FPU_NEON_VFPV4=y
+BR2_TOOLCHAIN_EXTERNAL=y
+BR2_TOOLCHAIN_EXTERNAL_BOOTLIN=y
+BR2_TOOLCHAIN_EXTERNAL_BOOTLIN_ARMV7_EABIHF_MUSL_STABLE=y
+BR2_TARGET_GENERIC_HOSTNAME="catalyst-arc"
+BR2_TARGET_GENERIC_ISSUE="Catalyst Linux (Catalyst Arc)"
+BR2_INIT_OPENRC=y
+# mdev loads drivers by modalias at boot and on hotplug (the IMU's, anything
+# plugged into the USB-A port).
+BR2_ROOTFS_DEVICE_CREATION_DYNAMIC_MDEV=y
+# The root filesystem stays read-only: a robot's power is cut without warning.
+# BR2_TARGET_GENERIC_REMOUNT_ROOTFS_RW is not set
+# The serial logins (UART0 and the USB serial port) are catalyst-console's and
+# catalyst-usb's, not Buildroot's getty.
+# BR2_TARGET_GENERIC_GETTY is not set
+BR2_PACKAGE_BUSYBOX_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_CATALYST_PATH)/board/catalyst-arc/busybox.fragment"
+BR2_ROOTFS_OVERLAY="$(BR2_EXTERNAL_CATALYST_PATH)/board/catalyst-arc/rootfs-overlay"
+BR2_ROOTFS_POST_BUILD_SCRIPT="$(BR2_EXTERNAL_CATALYST_PATH)/board/catalyst-arc/post-build.sh"
+BR2_ROOTFS_POST_IMAGE_SCRIPT="$(BR2_EXTERNAL_CATALYST_PATH)/board/catalyst-arc/post-image.sh"
+# The RK3506 blobs from rkbin at a newer commit than Buildroot's package pins
+# (DDR init v1.08, OP-TEE v2.50): fetched by the build script, used in place
+# of the package's own download.
+BR2_PACKAGE_OVERRIDE_FILE="$(BR2_EXTERNAL_CATALYST_PATH)/board/catalyst-arc/rkbin.mk"
+
+# --- the kernel: Rockchip's 6.1 for the RK3506 ---
+# armbian/linux-rockchip, branch rk-6.1-rkr7.2 (Linux 6.1.172): Rockchip's
+# own kernel with its RK3506 device trees and drivers (USB PHY, CAN FD,
+# SARADC, GMAC), which mainline Linux does not have yet for this chip.
+BR2_LINUX_KERNEL=y
+BR2_LINUX_KERNEL_CUSTOM_TARBALL=y
+BR2_LINUX_KERNEL_CUSTOM_TARBALL_LOCATION="$(call github,armbian,linux-rockchip,05cf3e6446d5886b93deb6ccc7d9be1d403bd3fa)/linux-rockchip-05cf3e6446d5886b93deb6ccc7d9be1d403bd3fa.tar.gz"
+BR2_LINUX_KERNEL_DEFCONFIG="rk3506"
+BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_CATALYST_PATH)/board/catalyst-arc/linux.fragment"
+BR2_LINUX_KERNEL_ZIMAGE=y
+BR2_LINUX_KERNEL_DTS_SUPPORT=y
+BR2_LINUX_KERNEL_CUSTOM_DTS_PATH="$(BR2_EXTERNAL_CATALYST_PATH)/board/catalyst-arc/dts/rk3506g-catalyst-arc.dts"
+BR2_LINUX_KERNEL_NEEDS_HOST_OPENSSL=y
+
+# --- the bootloader: mainline U-Boot with Armbian's RK3506 patches ---
+# The Boot ROM loads Rockchip's DDR init (the TPL) and U-Boot's SPL from the
+# card at 32 KiB; SPL loads OP-TEE (which gives Linux PSCI, for the other two
+# cores) and U-Boot. U-Boot runs boot.scr from the boot partition.
+BR2_TARGET_UBOOT=y
+BR2_TARGET_UBOOT_BUILD_SYSTEM_KCONFIG=y
+BR2_TARGET_UBOOT_CUSTOM_VERSION=y
+BR2_TARGET_UBOOT_CUSTOM_VERSION_VALUE="2026.07"
+BR2_TARGET_UBOOT_PATCH="$(BR2_EXTERNAL_CATALYST_PATH)/board/catalyst-arc/uboot/patches"
+BR2_TARGET_UBOOT_USE_CUSTOM_CONFIG=y
+BR2_TARGET_UBOOT_CUSTOM_CONFIG_FILE="$(BR2_EXTERNAL_CATALYST_PATH)/board/catalyst-arc/uboot/catalyst-arc-rk3506_defconfig"
+BR2_TARGET_UBOOT_CUSTOM_DTS_PATH="$(BR2_EXTERNAL_CATALYST_PATH)/board/catalyst-arc/uboot/rk3506-catalyst-arc.dts $(BR2_EXTERNAL_CATALYST_PATH)/board/catalyst-arc/uboot/rk3506-catalyst-arc-u-boot.dtsi"
+BR2_TARGET_UBOOT_NEEDS_DTC=y
+BR2_TARGET_UBOOT_NEEDS_PYTHON3=y
+BR2_TARGET_UBOOT_NEEDS_PYLIBFDT=y
+BR2_TARGET_UBOOT_NEEDS_PYELFTOOLS=y
+BR2_TARGET_UBOOT_NEEDS_OPENSSL=y
+BR2_TARGET_UBOOT_NEEDS_GNUTLS=y
+BR2_TARGET_UBOOT_NEEDS_UTIL_LINUX=y
+BR2_TARGET_UBOOT_NEEDS_ROCKCHIP_RKBIN=y
+BR2_PACKAGE_ROCKCHIP_RKBIN=y
+BR2_PACKAGE_ROCKCHIP_RKBIN_TPL_FILENAME="bin/rk35/rk3506_ddr_750MHz_v1.08.bin"
+BR2_PACKAGE_ROCKCHIP_RKBIN_TEE_FILENAME="bin/rk35/rk3506_tee_v2.50.bin"
+# boot.scr, compiled from board/catalyst-arc/boot.cmd.
+BR2_PACKAGE_HOST_UBOOT_TOOLS=y
+BR2_PACKAGE_HOST_UBOOT_TOOLS_BOOT_SCRIPT=y
+BR2_PACKAGE_HOST_UBOOT_TOOLS_BOOT_SCRIPT_SOURCE="$(BR2_EXTERNAL_CATALYST_PATH)/board/catalyst-arc/boot.cmd"
+
+# --- what is on the board ---
+# SSH (on by default here: there is no screen to switch it on from), and its
+# client.
+BR2_PACKAGE_DROPBEAR=y
+BR2_PACKAGE_DROPBEAR_CLIENT=y
+# CAN FD needs iproute2's ip (BusyBox's cannot set bit rates); candump,
+# cansend and the rest to see the bus.
+BR2_PACKAGE_IPROUTE2=y
+BR2_PACKAGE_CAN_UTILS=y
+# The sensor ports and other lines by name (gpioinfo, gpioget, gpiomon).
+# libgpiod 1.x: 2.x needs kernel headers from 5.10, and the Bootlin musl
+# toolchain carries 5.4's.
+BR2_PACKAGE_LIBGPIOD=y
+BR2_PACKAGE_LIBGPIOD_TOOLS=y
+# Qwiic devices (i2cdetect, i2cget).
+BR2_PACKAGE_I2C_TOOLS=y
+# resize2fs, to grow /data over the whole card on first boot.
+BR2_PACKAGE_E2FSPROGS=y
+BR2_PACKAGE_E2FSPROGS_RESIZE2FS=y
+
+# --- the card ---
+BR2_TARGET_ROOTFS_EXT2=y
+BR2_TARGET_ROOTFS_EXT2_4=y
+# Each system slot is 256 MB; the first images need a few tens.
+BR2_TARGET_ROOTFS_EXT2_SIZE="256M"
+BR2_TARGET_ROOTFS_EXT2_RESBLKS=0
+# BR2_TARGET_ROOTFS_TAR is not set
+BR2_PACKAGE_HOST_DOSFSTOOLS=y
+BR2_PACKAGE_HOST_GENIMAGE=y
+BR2_PACKAGE_HOST_MTOOLS=y

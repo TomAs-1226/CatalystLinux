@@ -1,0 +1,39 @@
+#!/sbin/openrc-run
+# The name, the system log, hotplug, and the drivers for what is on the board
+# or plugged in.
+
+description="The rest of the system"
+
+depend() {
+	need catalyst-early
+}
+
+start() {
+	ebegin "Bringing up the rest of the system"
+	# A name of its own if one was set (kept on /data), else the image's.
+	if [ -s /data/catalyst/hostname ]; then
+		hostname -F /data/catalyst/hostname
+	else
+		hostname -F /etc/hostname
+	fi
+	ip link set lo up
+
+	# The system log, kept as a 64 KB ring in memory: read it with `logread`.
+	# (The kernel's own log is `dmesg`.)
+	syslogd -C64
+
+	# Hotplug: load a driver when its device appears (on the USB-A port), and
+	# now for whatever is already there (the IMU's driver among them).
+	start-stop-daemon -S -b -x /sbin/mdev -- -df
+	find /sys/devices -name modalias -print0 2>/dev/null | xargs -0 sort -u | tr '\n' '\0' | xargs -0 modprobe -abq 2>/dev/null
+
+	# Looking through /sys above left the kernel remembering thousands of file
+	# names it will not need again; hand that memory back (128 MB in all).
+	echo 2 >/proc/sys/vm/drop_caches
+
+	# Writes go to the card a little at a time: from 2 MB held back, and
+	# never more than 8 MB, so a log being written never holds up the rest.
+	echo 2097152 >/proc/sys/vm/dirty_background_bytes
+	echo 8388608 >/proc/sys/vm/dirty_bytes
+	eend 0
+}

@@ -1,0 +1,26 @@
+#!/sbin/openrc-run
+# The USB-C port, to a computer: a network adapter and a serial console by
+# default (catalyst-usb, which also changes the choice).
+
+description="USB-C gadget: network and serial"
+
+depend() {
+	need catalyst-early
+	after catalyst-late
+}
+
+start() {
+	mode=$(/usr/sbin/catalyst-usb status | cut -d' ' -f1)
+	if [ "$mode" = off ]; then
+		einfo "USB-C: switched off"
+		return 0
+	fi
+	ebegin "USB-C: $mode"
+	/usr/sbin/catalyst-usb apply >/dev/null 2>&1
+	eend $?
+}
+
+stop() {
+	/usr/sbin/catalyst-usb down >/dev/null 2>&1
+	return 0
+}

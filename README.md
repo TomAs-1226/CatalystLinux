@@ -40,6 +40,8 @@ windows that grow out of tiles whenever it is there.
 | `shots/1.5-phone-gallery/` | The phone gallery's sheet on the handheld (sharing, phones connected, its keys, no network, stopped, the Bezel theme) and the album's hint and Share's row that lead to it, dark and light at each text size (`--gallery-shots`, which also writes the page a phone gets as files to open in a browser). |
 | `tools/bake3d/` | The Robot app's robot in 3D: Numbers' bake, the packer, and a team's own from its CAD (see *The robot in three dimensions*). |
 | `shots/3d-preview/` | The robot in 3D to look at before it ships: `index.html`. |
+| `os/board/catalyst-arc/`, `os/configs/catalyst_arc_defconfig` | Catalyst Linux for the Catalyst Arc board (RK3506G2), headless: its device trees, U-Boot, services and card layout. See *Catalyst Arc* below. |
+| `scripts/build-arc-image.sh`, `scripts/check-arc-dts.sh` | The Arc's card image in one command, and its device tree's warning check. |
 
 ## Decisions
 
@@ -57,6 +59,165 @@ to trust), shared by updates, git, the schedule, Weather, the assistant and
 the catalogue · keys for online
 services set in first-boot setup (from the handheld or a computer), in
 Settings, or read from a file.
+
+## Catalyst Arc
+
+The `arc` branch adds a second board: the
+[Catalyst Arc](https://github.com/TomAs-1226/CatalystArc), an RK3506G2 robot
+co-processor (three 32-bit Cortex-A7 cores, 128 MB in the package) that boots
+from microSD. Its system is Catalyst Linux with no screen at all:
+`os/configs/catalyst_arc_defconfig` and `os/board/catalyst-arc/`.
+
+**What it keeps from the CardputerZero's system:** Buildroot 2026.08.1, musl
+(Bootlin's armv7-eabihf toolchain), OpenRC, a read-only root with `/data` for
+what must last (grown over the whole card on first boot), the A/B card layout
+(boot, system A, system B, data), and SSH (Dropbear, key-only).
+
+**What it leaves out:** the shell and every app, Bezel and Detent, the
+display, GPU, sound, keyboard, Wi-Fi, Bluetooth, camera and battery, and the
+kernel drivers for them.
+
+**The updater does not carry over.** `catalyst-update` relies on the Raspberry
+Pi firmware's `tryboot` (`config.txt`'s `[tryboot]` and `os_prefix`) to try a
+new system once, and on the shell to confirm it came up. The Arc boots through
+U-Boot, which has neither. The card keeps the two slots, and `boot.scr` already
+starts the slot `slot.txt` names, falling back to the other one if that slot's
+kernel is missing. A tried-once flag, with U-Boot's boot counter or an
+environment on the card, and a headless confirmation are still to be written.
+Until then, a second system is written by hand.
+
+### What it is built from, and why
+
+| Part | Source | Why |
+| --- | --- | --- |
+| Kernel | [armbian/linux-rockchip](https://github.com/armbian/linux-rockchip) `rk-6.1-rkr7.2` at `05cf3e64` (Linux 6.1.172), `rk3506_defconfig` plus `linux.fragment` | Mainline Linux (7.4-rc6 on 2026-12-12) has the RK3506's clocks, pin control and GMAC, but no `rk3506.dtsi` and no RK3506 support in the USB 2 PHY, CAN FD or SARADC drivers. Rockchip's 6.1 has all of them, and Armbian already boots the same chip from SD with it (Luckfox Lyra Plus). |
+| U-Boot | Mainline v2026.07 plus Armbian's three RK3506 patches (`uboot/patches/`, by Jonas Karlman and Austin Lane, from armbian/build `591e9f42`) | Mainline has the RK3506's SoC code (DRAM, clocks, pins) but no device tree. Those patches add it, along with OP-TEE loading. This is mainline's standard boot (`boot.scr`), not Rockchip's vendor U-Boot with its own packing tools. |
+| DDR init, OP-TEE | [rockchip-linux/rkbin](https://github.com/rockchip-linux/rkbin) at `3e288fe8`: `rk3506_ddr_750MHz_v1.08.bin`, `rk3506_tee_v2.50.bin` | Binary only, from Rockchip. Their licence (rkbin's `LICENSE`, shipped with them) allows use and redistribution and forbids reverse engineering. OP-TEE provides PSCI, which starts the second and third cores. Buildroot's own `rockchip-rkbin` pins an older commit (v1.05 and v2.00), so `rkbin.mk` overrides it with these two files, fetched and SHA-256-checked by the build script. |
+| Userland | Buildroot packages: BusyBox, OpenRC, Dropbear, e2fsprogs, iproute2, can-utils, libgpiod 1.x (2.x needs kernel headers newer than the toolchain's 5.4), i2c-tools | Each was checked with workwall before it was added. |
+
+The card, from the start:
+
+| Where | What |
+| --- | --- |
+| 32 KiB | `u-boot-rockchip.bin`: DDR init, U-Boot SPL, OP-TEE and U-Boot. It is not a partition; the Boot ROM looks here (sector 64). |
+| Partition 1, from 16 MiB | Boot (FAT, 64 MB): `boot.scr`, `slot.txt`, `slot-a/` (zImage and dtb), `slot-b/`. |
+| Partitions 2 and 3 | System A and system B (ext4, 256 MB each, read-only when running). |
+| Partition 4 | Data (ext4, 64 MB in the image, grown to the card's end on first boot). |
+
+OP-TEE keeps the first MiB of RAM, so the kernel sees memory from 1 MiB.
+U-Boot reports it that way. The zImage decompressor reads that start from the
+device tree and unpacks the kernel at 2 MiB, clear of OP-TEE.
+
+### The board, as the device tree describes it
+
+`os/board/catalyst-arc/dts/rk3506g-catalyst-arc.dts` (Linux) and
+`uboot/rk3506-catalyst-arc.dts` (U-Boot: the console, the card, the BOOT
+button, the LED and the USB-C port only).
+
+| What | Where | In Linux |
+| --- | --- | --- |
+| Console | UART0, pins 123/124, 1,500,000 baud | `ttyS0`, a root login with no password (`catalyst-console`). Boot messages appear from the first instruction (`earlycon`). |
+| microSD | pins 35–41, 4 bits | `mmcblk0`, treated as fixed: the root is on it, so the card-detect switch (GPIO2_C0, `SD_DET`) is not relied on. |
+| USB-C | OTG0, device | A network adapter (the Arc at 192.168.7.1, DHCP gives the computer 192.168.7.2) and a serial console (`ttyGS0`), together by default. Change it with `catalyst-usb both\|network\|serial\|off`. |
+| USB-A | OTG1, host, VBUS always on | Drivers for drives, USB serial adapters and USB Ethernet are modules, loaded when a device is plugged in. |
+| Ethernet | LAN8720A on RMII1, PHY address 0, 50 MHz reference from the PHY (`clock_in_out = "input"`) | `eth0`: DHCP, or 10.TE.AM.78 with no DHCP server (the team number goes in `/data/catalyst/robot`). |
+| CAN FD | CAN0 on RM_IO13 (TX, pin 5) and RM_IO12 (RX, pin 6) | `can0`, in the controller's FD mode. Bring it up with, for example, `ip link set can0 type can bitrate 1000000 dbitrate 5000000 fd on && ip link set can0 up`. |
+| IMU | LSM6DS3TR-C on SPI1 (RM_IO26–28), CS GPIO1_C0, INT GPIO1_C1 | `st_lsm6dsx` (IIO: `/sys/bus/iio/devices/`), loaded at boot. |
+| FLOW header | SPI1, CS GPIO0_A0, INT GPIO0_A1 | `/dev/spidev1.1`, plus the GPIO line `FLOW_INT`. |
+| Qwiic | I2C0 on RM_IO24/25, 400 kHz | `/dev/i2c-0`. |
+| Sensor ports | DI1–DI8 (GPIO0_C5…B6), through a 74LVC245 | GPIO inputs with no pulls, named: `gpioget $(gpiofind DI1)`. |
+| Status LED | GPIO1_B5, active high | `red:status`, heartbeat. U-Boot turns it on, so a lit LED with no heartbeat means U-Boot ran and Linux did not. |
+| ADC | SARADC, Vref 1.8 V | `iio:device*`: IN2 is VBAT (×11), IN3 is AIN (×5.7). |
+| CPU | 0.94 V fixed core | Operating points above 1.2 GHz are disabled. |
+
+To log in over SSH, put a public key in a file called `authorized_keys` on the
+card's boot drive. It is added at every start. Or log in on the serial console
+and add the key to `/data/ssh/authorized_keys`.
+
+### Build the card image
+
+One command, on any Linux machine with Buildroot's usual host tools. It
+fetches Buildroot, the blobs and the sources at pinned versions, checks the
+device tree, builds, and writes `build-arc/out/catalyst-linux-<version>-arc.img`
+with a `.sha256` beside it:
+
+```
+bash scripts/build-arc-image.sh
+```
+
+On the compute pool, from this laptop. On the t5810 a build takes about 25
+minutes once its downloads (about 560 MB) are cached; a first build adds the
+time to fetch them.
+
+```powershell
+pool push $HOME\dev\_worktrees\CatalystLinux-arc -H t5810
+```
+```powershell
+pool run -H t5810 --dir CatalystLinux-arc -- bash scripts/build-arc-image.sh
+```
+```powershell
+pool pull CatalystLinux-arc build-arc/out $HOME\dev\_worktrees\CatalystLinux-arc -H t5810
+```
+
+The last puts the image in `build-arc\out\` of the checkout, which git ignores.
+
+`scripts/check-arc-dts.sh <kernel source>` compiles the device tree with the
+warnings a kernel `make W=1 dtbs` enables. It fails on any warning about a node
+the Arc's tree adds or changes. The build runs it twice: before the kernel
+build (with Buildroot's dtc) and after it (with the kernel's own), and saves
+the second result in `build-arc/out/dts-check.txt`.
+
+### Write the card on Windows
+
+Use [Raspberry Pi Imager](https://www.raspberrypi.com/software/): choose *Use
+custom* under the operating system, pick the `.img`, pick the card, and write.
+Skip its customisation step, which is only for Raspberry Pi OS. balenaEtcher
+works the same way. Windows then offers to format the card's other
+partitions: say no. To add an SSH key, put the card back in and copy
+`authorized_keys` onto the drive labelled `ARC-BOOT`.
+
+### What is verified, and what is not
+
+**Verified on 2026-12-13, by building:** `scripts/build-arc-image.sh` ran to
+the end from a clean copy of the branch on the t5810. That took 24 minutes,
+with the toolchain, kernel and U-Boot downloads already cached. It produced
+`catalyst-linux-1.6.1-arc.img` (656 MB). The image was then inspected:
+
+- U-Boot SPL 2026.07, with Rockchip's DDR init v1.08 and OP-TEE v2.50 inside,
+  sits at 32 KiB.
+- The four partitions are where `genimage.cfg` puts them.
+- The boot partition holds `boot.scr`, `slot.txt` (`slot=a`) and
+  `slot-a/zImage` with `rk3506g-catalyst-arc.dtb`.
+- The root filesystem (14 MB) starts only the headless services.
+- Every option in `linux.fragment` that matters (CAN FD, the IMU, dwc2 in both
+  roles, the LAN8720A's driver, ext4 built in, no FIQ debugger, no DRM or
+  sound) is in the kernel as built.
+- The compiled device tree has CAN0 in FD mode, memory from 1 MiB, the PHY
+  clock as an input, and the named lines.
+
+`check-arc-dts.sh` found **no warning about any node the Arc's tree adds or
+changes**. It runs with the W=1 checks on, both with Buildroot's dtc and with
+the kernel's. The 21 warnings it does list are all in Rockchip's own
+`rk3502.dtsi`/`rk3506.dtsi` (their clocks, display and DSMC nodes).
+
+**Not verified, because no board has arrived:** that the image boots, and that
+any peripheral works. The Boot ROM taking U-Boot from the card, the DDR
+blob's training on this board's DDR3L, OP-TEE, the console at 1.5 Mbaud,
+Ethernet with the clock from the PHY, CAN FD, the IMU, USB in both roles, the
+sensor ports, the LED and the ADC are all untested. Each line in the table
+above was written from the schematic's pin map and Rockchip's pin tables,
+none of it on the hardware. On a first power-up, these are the most likely
+to need a change:
+
+- **The RMII clock.** The reference comes from the PHY. If `eth0` does not
+  come up, check that the GMAC is taking the clock from the pin (GRF
+  `SOC_CON11` bit 5).
+- **CAN FD.** Rockchip's `rk3506.dtsi` names the controller classic CAN. The
+  Arc uses the same driver's FD mode (`rockchip,rk3576-canfd`). Rockchip's
+  own boards for this chip do not, so FD mode on the RK3506 is the Arc's
+  assumption.
+- **The SD card-detect polarity.** Linux does not use the detect switch.
+  `SD_DET` can be read as a GPIO to find its polarity.
 
 ## Try it on any Windows PC
 

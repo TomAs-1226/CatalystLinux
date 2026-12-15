@@ -1,0 +1,18 @@
+#!/sbin/openrc-run
+# Wired Ethernet (the LAN8720A, eth0): DHCP, or a fixed address on the robot
+# network without it. ifplugd watches the cable and runs /usr/sbin/catalyst-net
+# when it changes. -M has the kernel say when the link changes (netlink), so a
+# cable plugged in is heard at once; the poll (-t) is only a backstop, every
+# 30 s. -m iff reads the link from the interface's own flags rather than
+# asking the PHY over MDIO each time.
+
+description="Catalyst Linux wired network"
+supervisor=supervise-daemon
+command=/usr/sbin/ifplugd
+command_args="-n -i eth0 -M -m iff -I -u 0 -d 1 -t 30 -r /usr/sbin/catalyst-net"
+respawn_delay=2
+
+depend() {
+	need catalyst-early
+	after catalyst-late
+}

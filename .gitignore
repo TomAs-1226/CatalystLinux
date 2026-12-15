@@ -2,6 +2,8 @@
 /shots/specimen*.png
 *.img
 /work/
+# The Catalyst Arc's build (scripts/build-arc-image.sh).
+/build-arc/
 /scripts/__pycache__/
 /.claude/worktrees/
 /catalyst-apps/dist/

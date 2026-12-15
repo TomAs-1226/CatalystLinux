@@ -1,0 +1,35 @@
+#!/sbin/openrc-run
+# The first thing after the kernel: the clock, /tmp, and /data.
+
+description="Clock and storage"
+
+depend() {
+	need sysfs devfs
+}
+
+start() {
+	ebegin "Bringing up storage"
+	# The Arc has no clock chip, so it starts in 1970 until the network sets
+	# the time. Never before this system was built: no web certificate
+	# checks out before then. The network corrects it.
+	built=$(sed -n 's/^built=//p' /etc/catalyst/version 2>/dev/null)
+	build=$(sed -n 's/^build=//p' /etc/catalyst/version 2>/dev/null)
+	if [ -n "$built" ] && [ -n "$build" ] && [ "$(date -u +%s)" -lt "$build" ]; then
+		date -u -s "$built" >/dev/null 2>&1
+	fi
+
+	mount /tmp
+	# /data is everything that must survive a restart. A power cut can leave
+	# it needing repair: mend it once and try again rather than run without.
+	if ! mount /data 2>/dev/null; then
+		ewarn "/data would not mount: checking it"
+		e2fsck -p /dev/mmcblk0p4 >/dev/null 2>&1
+		if ! mount /data 2>/dev/null; then
+			e2fsck -fy /dev/mmcblk0p4 >/dev/null 2>&1
+			mount /data || ewarn "running without /data: nothing will be kept"
+		fi
+	fi
+	# Once: grow /data over the whole card (restarts the board the first time).
+	/usr/sbin/catalyst-grow-data
+	eend 0
+}

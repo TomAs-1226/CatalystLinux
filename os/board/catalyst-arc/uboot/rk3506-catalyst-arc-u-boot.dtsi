@@ -1,0 +1,9 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+
+#include "rk3506-u-boot.dtsi"
+
+/* The BOOT button is read before DRAM is up, to choose the download mode. */
+&saradc {
+	bootph-pre-ram;
+	vdd-microvolts = <1800000>;
+};
