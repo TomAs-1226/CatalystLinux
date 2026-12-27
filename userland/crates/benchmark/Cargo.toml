@@ -1,0 +1,22 @@
+[package]
+name = "benchmark"
+description = "Catalyst Arc 板上性能 benchmark: 量化 RK3506G2 的 NEON 浮点/DSP 吞吐、AES 硬件引擎 vs 软件、DDR3L 内存带宽、EKF 融合延迟与 3 核加速比, 结果供仪表盘展示。"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+neon-dsp.workspace = true
+sensor-merge.workspace = true
+imu-fusion.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[build-dependencies]
+cc = "1"
+
+[dev-dependencies]
+serde_json = "1"

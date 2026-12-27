@@ -1,0 +1,32 @@
+[package]
+name = "telemetryd"
+description = "Catalyst Arc on-board telemetry backend: samples the IMU, flow sensor, CAN bus and system state, and pushes live JSON over WebSocket to the browser dashboard."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "telemetryd"
+
+[[bin]]
+name = "telemetryd"
+path = "src/main.rs"
+
+[features]
+default = []
+# 可选：把 telemetry 也发布到 NetworkTables（复用 catalyst-nt）。
+nt = ["dep:catalyst-nt"]
+
+[dependencies]
+arc-can.workspace = true
+sensor-merge.workspace = true
+imu-fusion.workspace = true
+benchmark.workspace = true
+flow-sensor.workspace = true
+catalyst-nt = { workspace = true, optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# 轻量 WebSocket：直接复用 workspace 里 catalyst-nt 已经解析好的 tungstenite 0.30
+# （server 握手 `tungstenite::accept` 在 `handshake` feature 里），避免再引入
+# tokio-tungstenite 的版本对齐问题；线程模型用 std::thread 即可。
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }

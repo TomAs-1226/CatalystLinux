@@ -1,0 +1,395 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Catalyst Arc — 机器人监控仪表盘</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js"></script>
+<style>
+  :root {
+    --bg: #0a0e14;
+    --panel: #121822;
+    --panel2: #161e2a;
+    --line: #232d3b;
+    --text: #d7e0ea;
+    --muted: #7b8794;
+    --accent: #22d3ee;
+    --accent2: #a78bfa;
+    --good: #34d399;
+    --warn: #fbbf24;
+    --bad: #f87171;
+    --info: #60a5fa;
+    --mono: "SFMono-Regular", "JetBrains Mono", Consolas, "Courier New", monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    background: var(--bg);
+    color: var(--text);
+    font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-size: 13px;
+    line-height: 1.5;
+    padding: 16px;
+  }
+  header {
+    display: flex; align-items: center; justify-content: space-between;
+    flex-wrap: wrap; gap: 12px; margin-bottom: 16px;
+  }
+  .brand { display: flex; align-items: center; gap: 12px; }
+  .logo {
+    width: 34px; height: 34px; border-radius: 8px;
+    background: linear-gradient(135deg, var(--accent), var(--accent2));
+    display: flex; align-items: center; justify-content: center;
+    font-weight: 700; color: #06121a; font-size: 16px;
+  }
+  h1 { font-size: 17px; font-weight: 600; }
+  .sub { color: var(--muted); font-size: 12px; }
+  .conn {
+    display: flex; align-items: center; gap: 6px;
+    padding: 5px 12px; border-radius: 999px; font-size: 12px;
+    background: var(--panel2); border: 1px solid var(--line);
+  }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--bad); }
+  .dot.ok { background: var(--good); }
+  .dot.sim { background: var(--warn); }
+  .btn {
+    background: var(--panel2); color: var(--text);
+    border: 1px solid var(--line); border-radius: 8px;
+    padding: 7px 14px; font-size: 12px; cursor: pointer;
+    transition: all .15s;
+  }
+  .btn:hover { border-color: var(--accent); color: var(--accent); }
+  .btn.primary { background: var(--accent); color: #06121a; border-color: var(--accent); font-weight: 600; }
+  .btn.primary:hover { filter: brightness(1.1); }
+
+  .grid { display: grid; gap: 12px; }
+  .metrics {
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    margin-bottom: 12px;
+  }
+  .metric {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: 10px; padding: 12px 14px;
+  }
+  .metric .label { color: var(--muted); font-size: 11px; margin-bottom: 6px; }
+  .metric .value { font-size: 22px; font-weight: 600; font-family: var(--mono); }
+  .metric .unit { font-size: 12px; color: var(--muted); margin-left: 4px; }
+  .metric .hint { font-size: 11px; color: var(--muted); margin-top: 4px; }
+
+  .cols { grid-template-columns: 1fr 1fr; }
+  @media (max-width: 900px) { .cols { grid-template-columns: 1fr; } }
+
+  .panel {
+    background: var(--panel); border: 1px solid var(--line);
+    border-radius: 10px; padding: 14px 16px;
+  }
+  .panel h2 {
+    font-size: 13px; font-weight: 600; color: var(--muted);
+    margin-bottom: 10px; display: flex; align-items: center; justify-content: space-between;
+  }
+  .panel h2 .tag {
+    font-size: 11px; font-weight: 500; padding: 2px 8px; border-radius: 6px;
+    background: var(--panel2); color: var(--accent);
+  }
+  .chart-wrap { position: relative; width: 100%; height: 220px; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 12px; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 500; font-size: 11px; }
+  td.mono { font-family: var(--mono); }
+  .badge { padding: 2px 7px; border-radius: 6px; font-size: 11px; }
+  .badge.ok { background: rgba(52,211,153,.15); color: var(--good); }
+  .badge.warn { background: rgba(251,191,36,.15); color: var(--warn); }
+  .badge.bad { background: rgba(248,113,113,.15); color: var(--bad); }
+  .badge.off { background: var(--panel2); color: var(--muted); }
+
+  .alerts { max-height: 200px; overflow-y: auto; }
+  .alert-row { display: flex; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 12px; }
+  .alert-row .sev { font-family: var(--mono); width: 46px; flex-shrink: 0; }
+  .alert-row .time { color: var(--muted); font-family: var(--mono); flex-shrink: 0; }
+  .sev.info { color: var(--info); } .sev.warn { color: var(--warn); } .sev.error { color: var(--bad); }
+
+  .bench-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 10px; }
+  .bench-item { background: var(--panel2); border-radius: 8px; padding: 10px 12px; }
+  .bench-item .name { color: var(--muted); font-size: 11px; }
+  .bench-item .val { font-size: 20px; font-weight: 600; font-family: var(--mono); margin: 4px 0 2px; }
+  .bench-item .note { color: var(--muted); font-size: 11px; }
+
+  .pose-dial { text-align: center; }
+  .empty { color: var(--muted); text-align: center; padding: 30px 0; font-size: 12px; }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand">
+    <div class="logo">CA</div>
+    <div>
+      <h1>Catalyst Arc 监控仪表盘</h1>
+      <div class="sub" id="boardInfo">RK3506G2 · Catalyst Linux 1.7.0 · 等待连接…</div>
+    </div>
+  </div>
+  <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+    <div class="conn"><span class="dot" id="connDot"></span><span id="connText">未连接</span></div>
+    <button class="btn" id="btnSim">模拟数据</button>
+    <button class="btn primary" id="btnBench">跑 Benchmark</button>
+  </div>
+</header>
+
+<div class="grid metrics" id="metrics"></div>
+
+<div class="grid cols">
+  <div class="panel">
+    <h2>位姿轨迹 <span class="tag">X-Y 场地</span></h2>
+    <div class="chart-wrap"><canvas id="poseChart" role="img" aria-label="机器人位姿轨迹图">位姿轨迹</canvas></div>
+  </div>
+  <div class="panel">
+    <h2>IMU 姿态 <span class="tag" id="imuTag">--</span></h2>
+    <div class="chart-wrap"><canvas id="imuChart" role="img" aria-label="IMU加速度与陀螺仪实时波形">IMU波形</canvas></div>
+  </div>
+  <div class="panel">
+    <h2>CAN 总线 <span class="tag" id="canTag">--</span></h2>
+    <div class="chart-wrap"><canvas id="canChart" role="img" aria-label="CAN总线负载实时曲线">CAN负载</canvas></div>
+  </div>
+  <div class="panel">
+    <h2>系统负载 <span class="tag">A7 + M0</span></h2>
+    <div class="chart-wrap"><canvas id="sysChart" role="img" aria-label="CPU内存温度实时曲线">系统负载</canvas></div>
+  </div>
+</div>
+
+<div class="grid cols" style="margin-top:12px;">
+  <div class="panel">
+    <h2>CAN 设备 <span class="tag" id="canDevCount">0</span></h2>
+    <div id="canTableWrap"><div class="empty">等待 CAN 数据…</div></div>
+  </div>
+  <div class="panel">
+    <h2>告警日志</h2>
+    <div class="alerts" id="alerts"><div class="empty">暂无告警</div></div>
+  </div>
+</div>
+
+<div class="panel" style="margin-top:12px;" id="benchPanel">
+  <h2>性能 Benchmark <span class="tag">NEON · M0 · 融合</span></h2>
+  <div class="bench-grid" id="benchGrid"><div class="empty">点击右上角「跑 Benchmark」</div></div>
+</div>
+
+<script>
+const MAX = 180; // 曲线保留点数
+const read = name => {
+  const p = document.createElement('span');
+  p.style.color = 'var(' + name + ')'; p.style.display = 'none';
+  document.body.appendChild(p);
+  const v = getComputedStyle(p).color; p.remove(); return v;
+};
+const series = n => ['--viz-series-1','--viz-series-2','--viz-series-3','--viz-series-4','--viz-series-5','--viz-series-6','--viz-series-7','--viz-series-8','--viz-series-9'][n-1];
+
+const $ = id => document.getElementById(id);
+const state = {
+  sim: false, ws: null, connected: false,
+  hello: null, lastSnapshot: null,
+  hist: { t: [], accel: [[],[],[]], gyro: [[],[],[]], can: [], cpu: [], mem: [], temp: [] },
+  pose: { x: [], y: [] },
+  canDevices: [], alerts: []
+};
+
+function fmt(v, d=2){ return (v==null||isNaN(v))?'--':Number(v).toFixed(d); }
+function timeStr(t){ return new Date(t*1000).toLocaleTimeString('zh-CN',{hour12:false}); }
+
+// ---- 指标卡片 ----
+function renderMetrics(s){
+  const p = s.pose, im = s.imu, fl = s.flow, cn = s.can, sy = s.sys;
+  const cards = [
+    {label:'融合位姿 X', value:fmt(p.x,2), unit:'m', hint:'σ='+fmt(p.pos_sigma,2)+'m '+(p.ok?'定位OK':'定位中')},
+    {label:'航向 θ', value:fmt(p.theta_deg,1), unit:'°', hint:'σ='+fmt(p.heading_sigma_deg,1)+'°'},
+    {label:'线速度', value:fmt(Math.hypot(p.vx,p.vy),2), unit:'m/s', hint:'vx '+fmt(p.vx,1)+' · vy '+fmt(p.vy,1)},
+    {label:'角速度 ω', value:fmt(p.omega,3), unit:'rad/s', hint:'陀螺 z '+fmt(im.gyro.z,3)},
+    {label:'CAN 负载', value:fmt(cn.load*100,0), unit:'%', hint:fmt(cn.rate_hz,0)+' Hz · '+cn.devices+' 设备'},
+    {label:'CPU', value:fmt(sy.cpu_pct,0), unit:'%', hint:'load '+fmt(sy.load1,2)},
+    {label:'温度', value:fmt(sy.temp_c,1), unit:'°C', hint:'IMU '+fmt(im.temp_c,1)+'°C'},
+    {label:'光流质量', value:fl.present?fmt(fl.squal,0):'--', unit:fl.present?'':'', hint:fl.present?(fmt(fl.cpm,0)+' cpm'):'无光流'},
+  ];
+  $('metrics').innerHTML = cards.map(c =>
+    `<div class="metric"><div class="label">${c.label}</div><div class="value">${c.value}<span class="unit">${c.unit}</span></div><div class="hint">${c.hint}</div></div>`
+  ).join('');
+}
+
+// ---- 图表 ----
+function mkLine(id, labels, datasets){
+  const ctx = $(id);
+  return new Chart(ctx, {
+    type:'line',
+    data:{ labels, datasets: datasets.map(d=>({ ...d, borderWidth:1.5, pointRadius:0, tension:0.25 })) },
+    options:{ responsive:true, maintainAspectRatio:false, animation:false,
+      plugins:{ legend:{ display:false } },
+      scales:{
+        x:{ ticks:{ color:read('--viz-series-9'), maxTicksLimit:8 }, grid:{ color:'rgba(120,130,145,.08)' } },
+        y:{ ticks:{ color:read('--viz-series-9') }, grid:{ color:'rgba(120,130,145,.08)' } }
+      }
+    }
+  });
+}
+
+const poseChart = new Chart($('poseChart'), {
+  type:'scatter',
+  data:{ datasets:[{ label:'轨迹', data:[], borderColor:'#22d3ee', backgroundColor:'rgba(34,211,238,.3)', showLine:true, pointRadius:1.5 }] },
+  options:{ responsive:true, maintainAspectRatio:false, animation:false,
+    plugins:{ legend:{ display:false } },
+    scales:{
+      x:{ title:{ display:true, text:'X (m)', color:'#7b8794' }, ticks:{ color:'#7b8794' }, grid:{ color:'rgba(120,130,145,.08)' } },
+      y:{ title:{ display:true, text:'Y (m)', color:'#7b8794' }, ticks:{ color:'#7b8794' }, grid:{ color:'rgba(120,130,145,.08)' } }
+    }
+  }
+});
+const imuChart = mkLine('imuChart', [], [
+  { label:'accel.x', data:[], borderColor:'#22d3ee' }, { label:'accel.y', data:[], borderColor:'#a78bfa' },
+  { label:'accel.z', data:[], borderColor:'#34d399' }, { label:'gyro.z', data:[], borderColor:'#fbbf24' }
+]);
+const canChart = mkLine('canChart', [], [ { label:'load', data:[], borderColor:'#fbbf24' } ]);
+const sysChart = mkLine('sysChart', [], [
+  { label:'cpu', data:[], borderColor:'#22d3ee' }, { label:'mem', data:[], borderColor:'#a78bfa' },
+  { label:'temp/10', data:[], borderColor:'#f87171' }
+]);
+
+function pushHist(t, s){
+  state.hist.t.push(t);
+  state.hist.accel[0].push(s.imu.accel.x); state.hist.accel[1].push(s.imu.accel.y); state.hist.accel[2].push(s.imu.accel.z);
+  state.hist.gyro[2].push(s.imu.gyro.z);
+  state.hist.can.push(s.can.load*100); state.hist.cpu.push(s.sys.cpu_pct); state.hist.mem.push(s.sys.mem_pct); state.hist.temp.push(s.sys.temp_c/10);
+  state.pose.x.push(s.pose.x); state.pose.y.push(s.pose.y);
+  for (const k of ['t','can','cpu','mem','temp']) if (state.hist[k].length>MAX) state.hist[k].shift();
+  for (let i=0;i<3;i++) if (state.hist.accel[i].length>MAX) state.hist.accel[i].shift();
+  if (state.hist.gyro[2].length>MAX) state.hist.gyro[2].shift();
+  if (state.pose.x.length>MAX*3) { state.pose.x.shift(); state.pose.y.shift(); }
+}
+
+function redraw(){
+  const tl = state.hist.t.map(t=>timeStr(t));
+  imuChart.data.labels = tl;
+  imuChart.data.datasets[0].data = state.hist.accel[0];
+  imuChart.data.datasets[1].data = state.hist.accel[1];
+  imuChart.data.datasets[2].data = state.hist.accel[2];
+  imuChart.data.datasets[3].data = state.hist.gyro[2];
+  canChart.data.labels = tl; canChart.data.datasets[0].data = state.hist.can;
+  sysChart.data.labels = tl;
+  sysChart.data.datasets[0].data = state.hist.cpu;
+  sysChart.data.datasets[1].data = state.hist.mem;
+  sysChart.data.datasets[2].data = state.hist.temp;
+  poseChart.data.datasets[0].data = state.pose.x.map((x,i)=>({x, y:state.pose.y[i]}));
+  imuChart.update(); canChart.update(); sysChart.update(); poseChart.update();
+}
+
+// ---- CAN 设备表 ----
+function renderCan(report){
+  state.canDevices = report.devices;
+  $('canDevCount').textContent = report.devices.length;
+  if (!report.devices.length){ $('canTableWrap').innerHTML = '<div class="empty">总线上无设备</div>'; return; }
+  const rows = report.devices.map(d=>{
+    const st = d.silent ? '<span class="badge bad">静默</span>' : '<span class="badge ok">在线</span>';
+    const dup = d.duplicate ? '<span class="badge warn">重复ID</span>' : '';
+    return `<tr><td class="mono">${d.id}</td><td>${d.manufacturer}</td><td>${d.type}</td>`+
+      `<td class="mono">${fmt(d.rate_hz,1)}</td><td>${st}${dup}</td><td class="mono">${d.api_class}.${d.api_index}</td></tr>`;
+  }).join('');
+  $('canTableWrap').innerHTML = `<table><thead><tr><th>ID</th><th>厂商</th><th>类型</th><th>速率Hz</th><th>状态</th><th>API</th></tr></thead><tbody>${rows}</tbody></table>`;
+}
+
+// ---- 告警 ----
+function addAlert(a){
+  state.alerts.unshift(a);
+  if (state.alerts.length>100) state.alerts.pop();
+  const rows = state.alerts.map(x=>`<div class="alert-row"><span class="sev ${x.severity}">${x.severity}</span><span class="time">${timeStr(x.t)}</span><span>${x.msg}</span></div>`).join('');
+  $('alerts').innerHTML = rows || '<div class="empty">暂无告警</div>';
+}
+
+// ---- benchmark ----
+function renderBench(r){
+  $('benchGrid').innerHTML = r.results.map(b=>
+    `<div class="bench-item"><div class="name">${b.name}</div><div class="val">${fmt(b.value, b.value<10?2:1)}<span class="unit" style="font-size:11px;color:#7b8794">${b.unit}</span></div><div class="note">${b.note}</div></div>`
+  ).join('');
+}
+
+// ---- WebSocket ----
+function connect(){
+  const proto = location.protocol==='https:'?'wss':'ws';
+  const url = state.sim ? null : `${proto}://${location.hostname}:8081/ws`;
+  if (state.sim) { startSim(); return; }
+  setConn('connecting','连接中…');
+  try { state.ws = new WebSocket(url); } catch(e){ fallbackSim(); return; }
+  state.ws.onopen = ()=> setConn('ok','已连接');
+  state.ws.onmessage = ev => handleMsg(JSON.parse(ev.data));
+  state.ws.onclose = ()=> { setConn('bad','连接断开'); if(!state.sim) setTimeout(connect, 3000); };
+  state.ws.onerror = ()=> { setConn('bad','连接失败'); fallbackSim(); };
+}
+function setConn(cls, txt){ $('connDot').className = 'dot '+(cls==='ok'?'ok':cls==='sim'?'sim':''); $('connText').textContent = txt; }
+function fallbackSim(){
+  if (state.sim) return;
+  setConn('sim','模拟数据');
+  startSim();
+}
+function send(cmd){ if (state.ws && state.ws.readyState===1) state.ws.send(JSON.stringify(cmd)); }
+
+function handleMsg(m){
+  switch(m.type){
+    case 'hello':
+      state.hello = m;
+      $('boardInfo').textContent = `${m.soc} · Catalyst Linux ${m.os} · ${m.cpu} · ${m.hostname}@${m.ip}`;
+      break;
+    case 'snapshot':
+      state.lastSnapshot = m;
+      $('imuTag').textContent = m.imu.present ? ('whoami '+m.imu.whoami) : '无 IMU';
+      $('canTag').textContent = m.can.present ? (fmt(m.can.load*100,0)+'%') : '无 CAN';
+      renderMetrics(m); pushHist(m.t, m); redraw();
+      break;
+    case 'can': renderCan(m); break;
+    case 'alert': addAlert(m); break;
+    case 'bench': renderBench(m); break;
+    case 'ping': break;
+  }
+}
+
+// ---- 模拟数据 ----
+let simTimer = null;
+function startSim(){
+  state.sim = true; setConn('sim','模拟数据');
+  $('boardInfo').textContent = 'RK3506G2 · Catalyst Linux 1.7.0 · 模拟数据模式';
+  let t = 0, x=0, y=0, th=0, vx=0.8;
+  const N = 60;
+  $('benchGrid').innerHTML = `<div class="bench-item"><div class="name">neon_fma_gflops</div><div class="val">4.8<span class="unit">GFLOPS</span></div><div class="note">A7 NEON FMA</div></div>
+    <div class="bench-item"><div class="name">aes_hw</div><div class="val">95<span class="unit">MB/s</span></div><div class="note">crypto-v4 硬件</div></div>
+    <div class="bench-item"><div class="name">fusion_latency</div><div class="val">0.18<span class="unit">ms</span></div><div class="note">sensor-merge EKF</div></div>
+    <div class="bench-item"><div class="name">multicore_speedup</div><div class="val">2.8<span class="unit">x</span></div><div class="note">3×A7 并行</div></div>`;
+  const devices = [
+    {id:1, manufacturer:'CTR Electronics', type:'Pigeon 2', rate_hz:100, silent:false, duplicate:false, api_class:0, api_index:0, last_payload:[1,2,3]},
+    {id:12, manufacturer:'CTR Electronics', type:'TalonFX', rate_hz:100, silent:false, duplicate:false, api_class:0, api_index:0, last_payload:[1,2,3]},
+    {id:20, manufacturer:'REV Robotics', type:'SPARK MAX', rate_hz:50, silent:false, duplicate:false, api_class:1, api_index:0, last_payload:[1,2,3]},
+  ];
+  renderCan({t:0, load:0.42, rate_hz:980, bits_per_s:420000, devices});
+  simTimer = setInterval(()=>{
+    t += 0.1;
+    th += 0.03; vx = 0.8*Math.cos(t*0.2); const vy = 0.6*Math.sin(t*0.3);
+    x += vx*0.1; y += vy*0.1;
+    const s = {
+      type:'snapshot', t: Date.now()/1000,
+      imu:{ accel:{x:Math.sin(t), y:Math.cos(t*0.8), z:9.81}, gyro:{x:0,y:0,z:0.3*Math.sin(t)}, temp_c:31.5, whoami:'0x6a', present:true },
+      pose:{ x, y, theta_deg: th*57.3, vx, vy, omega:0.3, pos_sigma:0.04, heading_sigma_deg:1.0, ok:true },
+      flow:{ present:true, dx:vx*0.1, dy:vy*0.1, squal:220, cpm:4000 },
+      vision:{ present:false, tag_id:0, last_seen_s:0 },
+      can:{ present:true, load:0.35+0.1*Math.sin(t), rate_hz:980, devices:3 },
+      sys:{ cpu_pct:22+8*Math.sin(t*0.5), mem_pct:41, temp_c:45+Math.sin(t*0.1), load1:0.8 }
+    };
+    renderMetrics(s); pushHist(s.t, s); redraw();
+  }, 100);
+}
+function stopSim(){ if (simTimer){ clearInterval(simTimer); simTimer=null; } }
+
+$('btnSim').onclick = ()=>{
+  if (state.sim){ state.sim=false; stopSim(); if(state.ws) state.ws.close(); connect(); }
+  else { if(state.ws) state.ws.close(); state.sim=true; stopSim(); startSim(); }
+};
+$('btnBench').onclick = ()=>{
+  if (state.sim){ return; }
+  send({type:'cmd', op:'start_bench'});
+};
+
+connect();
+</script>
+</body>
+</html>

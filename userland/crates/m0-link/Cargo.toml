@@ -1,0 +1,10 @@
+[package]
+name = "m0-link"
+description = "The A7<->M0 rpmsg wire protocol and the M0Channel trait for the Catalyst Arc's Cortex-M0 real-time core."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+imu-fusion.workspace = true
+sensor-merge.workspace = true

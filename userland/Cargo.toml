@@ -23,12 +23,17 @@ members = [
     "crates/ghost-replay",
     "crates/neon-dsp",
     "crates/arc-runtime",
+    # The A7<->M0 rpmsg protocol + M0Channel trait (the M0 firmware itself
+    # needs Rockchip RTOS SDK and is built elsewhere, by Claude on the cloud PC).
+    "crates/m0-link",
     # Catalyst Ghost: rebuilding a recorded drive into a path the robot can
     # follow — fuse the sensors, smooth the path, avoid obstacles, recover.
     "crates/sensor-merge",
     "crates/traj-smooth",
     "crates/traj-replan",
     "crates/recovery",
+    "crates/benchmark",
+    "crates/telemetryd",
 ]
 
 [workspace.package]
@@ -52,13 +57,16 @@ aap = { path = "crates/aap" }
 arc-can = { path = "crates/arc-can" }
 catalyst-nt = { path = "crates/catalyst-nt" }
 imu-fusion = { path = "crates/imu-fusion" }
+flow-sensor = { path = "crates/flow-sensor" }
 ghost-replay = { path = "crates/ghost-replay" }
 neon-dsp = { path = "crates/neon-dsp" }
 catalyst-arc-runtime = { path = "crates/arc-runtime" }
 sensor-merge = { path = "crates/sensor-merge" }
+m0-link = { path = "crates/m0-link" }
 traj-smooth = { path = "crates/traj-smooth" }
 traj-replan = { path = "crates/traj-replan" }
 recovery = { path = "crates/recovery" }
+benchmark = { path = "crates/benchmark" }
 
 # The device build: small, fast, no unwinding tables.
 [profile.release]
