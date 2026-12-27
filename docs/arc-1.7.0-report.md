@@ -13,10 +13,13 @@ Rust 版 .arc 格式）**，C 运行时整体移除（`2ea7603`），镜像改�
 1.7.0 另外加了：Catalyst Ghost 的 `ghostd`（服务默认关闭）、CAN 开机即用、`catalyst-status`、构建时检查内核配置是否生效
 （它当场查出 USB 网卡驱动从 `d93fa79` 起就没进内核）、`scripts/test-arc.sh`。
 
-**镜像**：`catalyst-linux-1.7.0-arc.img`，687,865,856 字节（656 MiB，稀疏，实际占用约 41 MB），
-sha256 `063aa9729fb3fd31a9ed1588510c1006715d53ea28eadc5060ede6d369a6daa2`。
-在 t5810：`/data/catalyst-arc-1.7.0/catalyst-linux-1.7.0-arc.img`（同目录有 `.sha256`、`dts-check.txt`、`kconfig-check.txt`）。
-本机副本：`~/dev/_worktrees/CatalystLinux-arc-170/out/`（`*.img` 被 .gitignore 忽略，不在 git 里）。**没有上板启动过。**
+**镜像（最终版，2026-12-27 合并进 `arc` 后重编）**：`catalyst-linux-1.7.0-arc.img`，687,865,856 字节（656 MiB，稀疏），
+sha256 `fe3951597f2077b2145188dd511277977013545002c9c9dfbd0bcf53e576d891`；
+xz 压缩版 `catalyst-linux-1.7.0-arc.img.xz` 8,280,204 字节。源码就是 `arc` 分支合并 1.7.0 之后的 `31a42be`
+（含 CAN 嗅探、未知 hardware 报错、`Cargo.lock` 补全后的 `--locked` 构建；`ghostd`、`arc-run` 两个包 dirclean 后重新编译）。
+在 t5810：`/data/catalyst-arc-1.7.0/`（`.img`、`.img.xz` 及各自 `.sha256`、`dts-check.txt`、`kconfig-check.txt`）。
+本机副本：`~/dev/_worktrees/CatalystLinux-arc/out/`（被 .gitignore 忽略，不在 git 里）。**没有上板启动过。**
+（第一次编出的 sha256 `063aa972…` 那版已被取代。）
 
 ## 1. 审查了什么
 

@@ -12,3 +12,6 @@
 /tools/bake3d/numbers/
 # The CJK font, made from pinned inputs by scripts/cjk-font.py.
 /userland/assets/fonts/cjk/
+*.img.xz
+*.img.xz.sha256
+*.img.sha256
