@@ -1,15 +1,22 @@
 //! 电机指令网关：接收主控的电机指令帧并透传，或直接构造标准控制帧下发。
 //!
-//! 遵循 FIRST CAN 电机控制器 API 约定（REV SPARK MAX / CTRE Talon 系一致）：
+//! 遵循 FRC CAN 规范里通用的电机控制器 API 表（源自 Jaguar 时代的
+//! 「FRC CAN Device Specifications」）：
 //!
 //! * API Class 分组（6 位）：`1` Speed Control、`2` Voltage Comp、
 //!   `3` Position Control、`4` Current Control。
 //! * API Index（4 位）：`0` Enable、`1` Disable、`2` Set Setpoint、
 //!   `6` Set Reference、`11` Set Setpoint No Ack。
 //!
-//! 「Set Setpoint」载荷为标准 4 字节 IEEE-754 f32（小端）。
-//! 目标电机控制器使用设备类型 2（Motor Controller），厂商码由调用方指定
-//! （`manufacturer::REV` / `manufacturer::CTRE` / `manufacturer::TEAM_USE`）。
+//! 「Set Setpoint」载荷在这里是 4 字节 IEEE-754 f32（小端）——这是本 crate
+//! 自己的约定，规范没有规定载荷格式。
+//!
+//! **注意：** REV SPARK MAX / SPARK Flex 与 CTRE Talon FX 都不实现这张通用
+//! 表：它们用各自的私有帧（Phoenix 协议、REV 的 API 分配与载荷），且没有
+//! roboRIO 心跳时会自行禁用。所以 [`MotorCommand::frame`] 配上
+//! `manufacturer::REV` / `CTRE` 不能驱动这些控制器，只适合按这张表实现的
+//! 设备（例如 Team Use 自制控制器）。未在任何真实控制器上验证。
+//! 目标电机控制器使用设备类型 2（Motor Controller），厂商码由调用方指定。
 //!
 //! 网关语义：板子同时挂载机器人总线（inbound，主控指令来源）与电机总线
 //! （outbound，外部电机控制器），`relay`/`forward` 把收到的指令帧原样透传。

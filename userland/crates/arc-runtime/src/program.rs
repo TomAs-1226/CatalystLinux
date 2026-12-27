@@ -69,3 +69,31 @@ impl Program {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn labels_on_their_own_line_and_before_an_instruction() {
+        let p = Program::parse("start:\n  let a 1 # set a\nloop: add a a 1\ngoto loop\nend:\n").unwrap();
+        assert_eq!(p.labels["start"], 0);
+        assert_eq!(p.labels["loop"], 1);
+        assert_eq!(p.labels["end"], 3);
+        assert_eq!(p.lines, vec![2, 3, 4]);
+    }
+
+    #[test]
+    fn bad_labels_and_jumps_name_their_line() {
+        assert!(Program::parse("a:\na:\n").unwrap_err().message.starts_with("line 2"));
+        assert!(Program::parse("halt\ngoto nowhere").unwrap_err().message.starts_with("line 2"));
+        assert!(Program::parse(":\n").is_err());
+        assert!(Program::parse("9x: halt").is_err());
+    }
+
+    #[test]
+    fn hash_inside_quotes_is_not_a_comment() {
+        let p = Program::parse("uart_write \"#1\" # real comment").unwrap();
+        assert_eq!(p.instrs[0], Instr::UartWrite(crate::Arg::Lit(crate::Value::Text("#1".into()))));
+    }
+}

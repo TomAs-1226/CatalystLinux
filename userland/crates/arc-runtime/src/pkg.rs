@@ -13,8 +13,9 @@ pub const DEFAULT_ENTRY: &str = "main.arc";
 /// The largest package the runtime will open.
 pub const PACKAGE_MAX: u64 = appkg::PACKAGE_MAX;
 
-/// Hardware a program says it uses, shown before it runs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Hardware a program says it uses, shown before it runs. Ordered as
+/// declared, so a manifest's list sorts the same way every time.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum HardwarePerm {
     Imu,
     Flow,
@@ -152,6 +153,25 @@ impl ArcManifest {
         if !self.needs.is_empty() && !appkg::valid_version(&self.needs) {
             problems.push("needs: a version, as 0.1.0".to_owned());
         }
+        // `render` writes one `key = value` line per field: a line break in a
+        // value would smuggle in a second key (`name = x\nid = other`).
+        for (key, value) in [
+            ("id", &self.id),
+            ("name", &self.name),
+            ("version", &self.version),
+            ("entry", &self.entry),
+            ("needs", &self.needs),
+            ("author", &self.author),
+            ("licence", &self.licence),
+            ("about", &self.about),
+        ] {
+            if value.contains(['\n', '\r']) {
+                problems.push(format!("{key}: must be one line"));
+            }
+        }
+        if self.entry == MANIFEST {
+            problems.push(format!("entry: `{MANIFEST}` is the manifest's own name"));
+        }
         if problems.is_empty() {
             Ok(())
         } else {
@@ -205,6 +225,11 @@ impl ArcPackage {
             },
         ];
         for (path, data) in &self.resources {
+            // A resource under the manifest's or the script's name would make
+            // two archive members with one name; `load` would keep only one.
+            if path == MANIFEST || path == entry {
+                return Err(Error::pkg(format!("resource `{path}` clashes with the package's own file")));
+            }
             entries.push(appkg::Entry {
                 path: path.clone(),
                 data: data.clone(),
@@ -216,6 +241,12 @@ impl ArcPackage {
 
     /// Open a package from its bytes.
     pub fn load(package: &[u8]) -> Result<ArcPackage> {
+        if package.len() as u64 > PACKAGE_MAX {
+            return Err(Error::pkg(format!(
+                "{} bytes is larger than the {PACKAGE_MAX}-byte limit",
+                package.len()
+            )));
+        }
         let files = appkg::unpack(package).map_err(Error::pkg)?;
         let manifest_text = files
             .iter()
@@ -264,5 +295,90 @@ impl ArcPackage {
         keys.iter()
             .find(|k| appkg::verify(statement(id, version, &sha).as_bytes(), signature, k))
             .cloned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn manifest() -> ArcManifest {
+        ArcManifest::parse(
+            "id = imu-broadcast\nname = IMU\nversion = 1.0.0\nhardware = record, can, imu, can\n\
+             future = 1\n",
+        )
+    }
+
+    #[test]
+    fn hardware_is_deduplicated_and_sorted() {
+        // This is what needed `HardwarePerm: Ord`.
+        let m = manifest();
+        assert_eq!(m.hardware, vec![HardwarePerm::Imu, HardwarePerm::Can, HardwarePerm::Record]);
+        assert_eq!(m.unknown, vec!["future".to_owned()]);
+        assert!(m.check().is_ok());
+    }
+
+    #[test]
+    fn render_parses_back() {
+        let m = manifest();
+        let again = ArcManifest::parse(&m.render());
+        assert_eq!(again.id, m.id);
+        assert_eq!(again.hardware, m.hardware);
+    }
+
+    #[test]
+    fn a_line_break_in_a_value_is_refused() {
+        let mut m = manifest();
+        m.name = "IMU\nid = someone-else".to_owned();
+        let problems = m.check().unwrap_err();
+        assert!(problems.iter().any(|p| p.starts_with("name")), "{problems:?}");
+    }
+
+    #[test]
+    fn pack_load_round_trip() {
+        let pkg = ArcPackage {
+            manifest: manifest(),
+            script: "halt\n".to_owned(),
+            resources: vec![("res/calib.json".to_owned(), b"{}".to_vec())],
+        };
+        let bytes = pkg.pack().unwrap();
+        assert_eq!(bytes, pkg.pack().unwrap(), "packing is reproducible");
+        let back = ArcPackage::load(&bytes).unwrap();
+        assert_eq!(back.script, pkg.script);
+        assert_eq!(back.resources, pkg.resources);
+        assert_eq!(back.manifest.hardware, pkg.manifest.hardware);
+    }
+
+    #[test]
+    fn garbage_is_an_error_not_a_panic() {
+        assert!(ArcPackage::load(b"").is_err());
+        assert!(ArcPackage::load(&[0x1f, 0x8b, 0, 1, 2, 3]).is_err());
+        assert!(ArcPackage::load(&[0u8; 1024]).is_err());
+    }
+
+    #[test]
+    fn a_resource_cannot_shadow_the_script() {
+        let pkg = ArcPackage {
+            manifest: manifest(),
+            script: "halt\n".to_owned(),
+            resources: vec![("main.arc".to_owned(), b"goto x".to_vec())],
+        };
+        assert!(pkg.pack().is_err());
+    }
+
+    #[test]
+    fn sign_and_verify() {
+        let pkg = ArcPackage { manifest: manifest(), script: "halt\n".to_owned(), resources: vec![] };
+        let seed = "11".repeat(32);
+        let public = appkg::public_of(&seed).unwrap();
+        let sig = pkg.sign(&seed).unwrap();
+        let bytes = pkg.pack().unwrap();
+        let keys = vec![public.clone()];
+        assert_eq!(ArcPackage::signed_by(&bytes, "imu-broadcast", "1.0.0", &sig, &keys), Some(public));
+        // A different version, or other bytes, is not what was signed.
+        assert_eq!(ArcPackage::signed_by(&bytes, "imu-broadcast", "1.0.1", &sig, &keys), None);
+        let mut other = bytes.clone();
+        other.push(0);
+        assert_eq!(ArcPackage::signed_by(&other, "imu-broadcast", "1.0.0", &sig, &keys), None);
     }
 }

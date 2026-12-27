@@ -22,6 +22,16 @@ pub enum Step {
     Halted,
 }
 
+/// How deep `call`s (and event/timer handlers) may nest before the program is
+/// stopped: a handler that never `ret`s, or a timer that fires faster than its
+/// handler runs, would otherwise grow the stack without bound.
+pub const MAX_CALL_DEPTH: usize = 256;
+
+/// The largest CAN FD payload.
+const CAN_FD_MAX_BYTES: usize = 64;
+/// The largest CAN id (29-bit extended).
+const CAN_ID_MAX: f64 = 0x1FFF_FFFF as f64;
+
 /// A `every` timer waiting to fire.
 #[derive(Debug)]
 struct Timer {
@@ -110,7 +120,7 @@ impl<H: Hardware> Engine<H> {
             Flow::Next => self.pc += 1,
             Flow::Jump(i) => self.pc = i,
             Flow::Call(i) => {
-                self.stack.push(self.pc + 1);
+                self.push_return(self.pc + 1)?;
                 self.pc = i;
             }
             Flow::Return => match self.stack.pop() {
@@ -155,8 +165,18 @@ impl<H: Hardware> Engine<H> {
     /// Enter a label as a subroutine, returning to the current instruction.
     fn call(&mut self, label: &str) -> Result<()> {
         let i = self.label_index(label)?;
-        self.stack.push(self.pc);
+        self.push_return(self.pc)?;
         self.pc = i;
+        Ok(())
+    }
+
+    fn push_return(&mut self, to: usize) -> Result<()> {
+        if self.stack.len() >= MAX_CALL_DEPTH {
+            return Err(self.err(format!(
+                "calls nest deeper than {MAX_CALL_DEPTH}: a handler that never returns?"
+            )));
+        }
+        self.stack.push(to);
         Ok(())
     }
 
@@ -164,7 +184,7 @@ impl<H: Hardware> Engine<H> {
         let mut fired = None;
         for t in &mut self.timers {
             if now >= t.next_due {
-                t.next_due = now + t.period_ms;
+                t.next_due = now.saturating_add(t.period_ms);
                 fired = Some(t.label.clone());
                 break;
             }
@@ -195,11 +215,18 @@ impl<H: Hardware> Engine<H> {
 
     fn compare(&self, a: &Arg, op: Cmp, b: &Arg) -> Result<bool> {
         let (va, vb) = (self.resolve(a)?, self.resolve(b)?);
+        // Numbers and booleans compare as numbers (`if din == 1`); anything
+        // with text in it compares as text.
         let ord = match (&va, &vb) {
-            (Value::Number(x), Value::Number(y)) => x.partial_cmp(y),
+            (Value::Number(_) | Value::Bool(_), Value::Number(_) | Value::Bool(_)) => {
+                va.as_number()?.partial_cmp(&vb.as_number()?)
+            }
             _ => va.as_text().partial_cmp(&vb.as_text()),
         };
-        let ord = ord.unwrap_or(std::cmp::Ordering::Equal);
+        // NaN is unordered: only `!=` holds.
+        let Some(ord) = ord else {
+            return Ok(op == Cmp::Ne);
+        };
         Ok(match op {
             Cmp::Eq => ord == std::cmp::Ordering::Equal,
             Cmp::Ne => ord != std::cmp::Ordering::Equal,
@@ -332,7 +359,8 @@ impl<H: Hardware> Engine<H> {
             Instr::Halt => Ok(Flow::Halt),
             Instr::Wait(ms) => {
                 let ms = self.num(&ms)?.max(0.0);
-                self.wait_until = self.hw.now_ms() + ms as u64;
+                // `as u64` saturates; the add must too (`wait 1e30`).
+                self.wait_until = self.hw.now_ms().saturating_add(ms as u64);
                 Ok(Flow::Next)
             }
             Instr::On { event, label } => {
@@ -345,16 +373,32 @@ impl<H: Hardware> Engine<H> {
             }
             Instr::Every { ms, label } => {
                 let period = self.num(&ms)?.max(1.0) as u64;
-                let next = self.hw.now_ms() + period;
-                self.timers.push(Timer { period_ms: period, next_due: next, label });
+                let next = self.hw.now_ms().saturating_add(period);
+                // Running `every` again for the same label re-times that
+                // timer; it does not stack a second one (an `every` inside a
+                // loop would otherwise add a timer per pass).
+                match self.timers.iter_mut().find(|t| t.label == label) {
+                    Some(t) => {
+                        t.period_ms = period;
+                        t.next_due = next;
+                    }
+                    None => self.timers.push(Timer { period_ms: period, next_due: next, label }),
+                }
                 Ok(Flow::Next)
             }
             Instr::CanSend { id, data } => {
-                let id = self.num(&id)? as u32;
+                let id = self.num(&id)?;
+                if !(0.0..=CAN_ID_MAX).contains(&id) || id.fract() != 0.0 {
+                    return Err(self.err("a CAN id is a whole number 0..=0x1FFFFFFF"));
+                }
+                let id = id as u32;
+                if data.len() > CAN_FD_MAX_BYTES {
+                    return Err(self.err(format!("a CAN frame carries at most {CAN_FD_MAX_BYTES} bytes")));
+                }
                 let mut bytes = Vec::with_capacity(data.len());
                 for d in &data {
                     let b = self.num(d)?;
-                    if b < 0.0 || b > 255.0 || b.fract() != 0.0 {
+                    if !(0.0..=255.0).contains(&b) || b.fract() != 0.0 {
                         return Err(self.err("CAN bytes are whole numbers 0..=255"));
                     }
                     bytes.push(b as u8);
@@ -436,5 +480,104 @@ mod tests {
         assert_eq!(eng.hw.can_tx.len(), 5);
         assert_eq!(eng.vars.get("count").unwrap(), &Value::Number(5.0));
         assert!(eng.hw.logs.iter().any(|(_, m)| m.contains("sent 5 frames")));
+        assert_eq!(eng.hw.can_tx[4], (0x10, vec![0xA5, 4]));
+    }
+
+    /// Step a script on a fixed clock until it halts, advancing time through waits.
+    fn run_fixed(src: &str) -> Result<Engine> {
+        let mut hw = MockHardware::default();
+        hw.fixed_clock = Some(0);
+        let mut eng = Engine::new(Program::parse(src)?, hw);
+        for _ in 0..100_000 {
+            match eng.step()? {
+                Step::Halted => return Ok(eng),
+                Step::Waiting => {
+                    let c = eng.hw.fixed_clock.unwrap();
+                    eng.hw.fixed_clock = Some(c + 1);
+                }
+                Step::Running => {}
+            }
+        }
+        panic!("did not halt");
+    }
+
+    #[test]
+    fn can_ids_above_one_byte_parse_and_send() {
+        // `0x123` used to fail to parse as a literal (hex was u8 only) and
+        // was taken for a variable that is never set.
+        let eng = run_fixed("can_send 0x123 1 2\ncan_send 0x1FFFFFFF\nhalt").unwrap();
+        assert_eq!(eng.hw.can_tx, vec![(0x123, vec![1, 2]), (0x1FFF_FFFF, vec![])]);
+    }
+
+    #[test]
+    fn bad_can_ids_and_lengths_are_errors() {
+        assert!(run_fixed("can_send -1\nhalt").is_err());
+        assert!(run_fixed("can_send 1.5\nhalt").is_err());
+        assert!(run_fixed("let id 536870912\ncan_send id\nhalt").is_err());
+        let long = format!("can_send 1 {}\nhalt", vec!["0"; 65].join(" "));
+        assert!(run_fixed(&long).is_err());
+        let fd = format!("can_send 1 {}\nhalt", vec!["0"; 64].join(" "));
+        assert!(run_fixed(&fd).is_ok());
+    }
+
+    #[test]
+    fn a_huge_wait_does_not_overflow() {
+        let mut hw = MockHardware::default();
+        hw.fixed_clock = Some(10);
+        let mut eng = Engine::new(Program::parse("wait 1e300\nevery 1e300 goto t\nhalt\nt: ret").unwrap(), hw);
+        assert_eq!(eng.step().unwrap(), Step::Running);
+        assert_eq!(eng.step().unwrap(), Step::Waiting);
+    }
+
+    #[test]
+    fn runaway_recursion_is_stopped() {
+        match run_fixed("f: call f") {
+            Err(err) => assert!(err.message.contains("nest deeper"), "{err}"),
+            Ok(_) => panic!("unbounded recursion ran to completion"),
+        }
+    }
+
+    #[test]
+    fn numbers_and_booleans_compare_as_numbers() {
+        let eng = run_fixed(
+            "let b true\nlet r 0\nif b == 1 goto yes\nhalt\nyes: let r 1\nhalt",
+        )
+        .unwrap();
+        assert_eq!(eng.vars["r"], Value::Number(1.0));
+    }
+
+    #[test]
+    fn nan_is_not_equal_to_anything() {
+        // 0/0 cannot be made (division by zero is an error), so feed NaN in.
+        let mut hw = MockHardware::default();
+        hw.fixed_clock = Some(0);
+        let mut eng = Engine::new(
+            Program::parse("let r 0\nif x == x goto eq\nif x != 1 goto ne\nhalt\neq: let r 1\nhalt\nne: let r 2\nhalt").unwrap(),
+            hw,
+        );
+        eng.vars.insert("x".into(), Value::Number(f64::NAN));
+        eng.run().unwrap();
+        assert_eq!(eng.vars["r"], Value::Number(2.0));
+    }
+
+    #[test]
+    fn every_in_a_loop_keeps_one_timer() {
+        let mut hw = MockHardware::default();
+        hw.fixed_clock = Some(0);
+        let src = "let n 0\nloop: every 10 goto tick\nadd n n 1\nif n < 50 goto loop\nhalt\ntick: ret";
+        let mut eng = Engine::new(Program::parse(src).unwrap(), hw);
+        eng.run().unwrap();
+        assert_eq!(eng.timers.len(), 1);
+    }
+
+    #[test]
+    fn events_run_their_handler_and_return() {
+        let mut hw = MockHardware::default();
+        hw.fixed_clock = Some(0);
+        let src = "let hits 0\non collision goto hit\nemit collision\nlet after 1\nhalt\nhit: add hits hits 1\nret";
+        let mut eng = Engine::new(Program::parse(src).unwrap(), hw);
+        eng.run().unwrap();
+        assert_eq!(eng.vars["hits"], Value::Number(1.0));
+        assert_eq!(eng.vars["after"], Value::Number(1.0));
     }
 }

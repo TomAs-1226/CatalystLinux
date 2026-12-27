@@ -2,7 +2,8 @@
 //!
 //! 直接通过 libc 原始 FFI 实现，不依赖任何第三方 crate。经典 CAN（2.0B，≤8 字节）
 //! 与 CAN FD（≤64 字节）统一用 `struct canfd_frame`（72 字节）收发：
-//! 经典帧 `len ≤ 8` 且 `flags == 0`，FD 帧 `len ≤ 64`。
+//! 经典帧 `len ≤ 8` 且 `flags == 0`；FD 帧 `len ≤ 64` 或带 FD 标志。
+//! 只处理 29 位扩展帧：收到的 11 位标准帧、RTR 帧的 ID 会被当成扩展 ID（标志位被掩掉）。
 //!
 //! 注意：本模块仅 Linux 可用。ID 编解码与帧编解码（`crate::id` / `crate::frame` /
 //! `crate::motor`）为纯位运算，可在任意平台编译运行；本模块在非 Linux 平台上
@@ -11,7 +12,7 @@
 use std::ffi::CString;
 use std::io;
 use std::mem::size_of;
-use std::os::raw::{c_char, c_int, c_uint, c_void};
+use std::os::raw::{c_char, c_int, c_long, c_uint, c_void};
 use std::ptr;
 use std::time::Duration;
 
@@ -76,6 +77,9 @@ const CAN_EFF_MASK: u32 = 0x1FFF_FFFF;
 pub const CANFD_BRS: u8 = 0x01;
 /// CAN FD 标志：Error State Indicator。
 pub const CANFD_ESI: u8 = 0x02;
+/// CAN FD 标志：FD Format（内核 5.19+ 在收到的 FD 帧上置位；本 crate 收到
+/// FD 帧时也会置上，以便原样转发时仍按 FD 帧发送，即使载荷 ≤ 8 字节）。
+pub const CANFD_FDF: u8 = 0x04;
 
 // ---------------------------------------------------------------------------
 // 与内核结构一一对应的 `#[repr(C)]` 布局
@@ -92,12 +96,16 @@ struct SockAddrCan {
     _addr: [u32; 2],
 }
 
-/// `struct timeval`（64-bit Linux 上为两个 `long`）。
+/// 内核的 `struct __kernel_old_timeval`：两个 `long`。
+///
+/// 选项号 20 是 `SO_RCVTIMEO_OLD`，内核按 `long` 解读——在 32 位 ARM 上
+/// 是 4 字节。原先写死 `i64` 时，armv7 上内核只读前 8 字节：秒的低 32 位
+/// 当秒，秒的高 32 位（= 0）当微秒，于是 100 ms 的超时变成 0 = 永不超时。
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct TimeVal {
-    tv_sec: i64,
-    tv_usec: i64,
+    tv_sec: c_long,
+    tv_usec: c_long,
 }
 
 /// `struct canfd_frame`（72 字节），经典帧与 FD 帧共用。
@@ -129,6 +137,14 @@ pub struct CanFrame {
     pub flags: u8,
 }
 
+/// `Duration` → 内核 timeval；超出 `long` 的秒数取最大值。
+fn timeval(d: Duration) -> TimeVal {
+    TimeVal {
+        tv_sec: c_long::try_from(d.as_secs()).unwrap_or(c_long::MAX),
+        tv_usec: d.subsec_micros() as c_long,
+    }
+}
+
 impl CanFrame {
     /// 用 ID 与载荷构造一帧。`len > 8` 即视为 CAN FD 帧。
     pub fn new(id: u32, data: &[u8]) -> Self {
@@ -138,9 +154,10 @@ impl CanFrame {
         Self { id: id & CAN_EFF_MASK, data: buf, len: data.len() as u8, flags: 0 }
     }
 
-    /// 是否 CAN FD 帧（载荷超过 8 字节）。
+    /// 是否 CAN FD 帧：载荷超过 8 字节，或带了任一 FD 标志（BRS / ESI /
+    /// FDF）。≤ 8 字节但要求 BRS 的帧也必须走 FD 报文，否则标志被丢掉。
     pub fn is_fd(&self) -> bool {
-        self.len > 8
+        self.len > 8 || self.flags & (CANFD_BRS | CANFD_ESI | CANFD_FDF) != 0
     }
 
     /// 带 EFF 标志的完整 32-bit 内核 ID。
@@ -206,10 +223,7 @@ impl CanSocket {
 
     /// 设置接收超时（`recv` 超时返回 `WouldBlock`）。
     pub fn set_recv_timeout(&self, d: Duration) -> io::Result<()> {
-        let tv = TimeVal {
-            tv_sec: d.as_secs() as i64,
-            tv_usec: d.subsec_micros() as i64,
-        };
+        let tv = timeval(d);
         let rc = unsafe {
             setsockopt(
                 self.fd,
@@ -286,13 +300,31 @@ impl CanSocket {
             return Err(io::Error::last_os_error());
         }
 
-        frame.id = raw.can_id & CAN_EFF_MASK;
-        frame.len = raw.len;
-        frame.flags = raw.flags;
-        frame.data = [0u8; 64];
-        frame.data[..frame.len as usize].copy_from_slice(&raw.data[..frame.len as usize]);
-        Ok(())
+        decode_raw(&raw, n as usize, frame)
     }
+}
+
+/// 把内核报文转成 `CanFrame`。`n` 是 recvfrom 返回的字节数：16 = 经典帧
+/// （此时第 5..8 字节是 `__pad`/`__res0`/`len8_dlc`，不是 FD 标志），72 = FD 帧。
+fn decode_raw(raw: &CanFdFrame, n: usize, frame: &mut CanFrame) -> io::Result<()> {
+    let (max, flags) = match n {
+        CAN_MTU => (8usize, 0u8),
+        CANFD_MTU => (64usize, raw.flags | CANFD_FDF),
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("unexpected CAN message size {n}"),
+            ))
+        }
+    };
+    // 内核保证 len 合法，但越界就 panic 不值得：按报文类型截断。
+    let len = (raw.len as usize).min(max);
+    frame.id = raw.can_id & CAN_EFF_MASK;
+    frame.len = len as u8;
+    frame.flags = flags;
+    frame.data = [0u8; 64];
+    frame.data[..len].copy_from_slice(&raw.data[..len]);
+    Ok(())
 }
 
 impl Drop for CanSocket {
@@ -322,5 +354,54 @@ mod tests {
         // 与 Linux 内核 ABI 保持一致，防止 FFI 布局错误。
         assert_eq!(size_of::<SockAddrCan>(), 16);
         assert_eq!(size_of::<CanFdFrame>(), 72);
+        // 两个 `long`：armv7 上 8 字节，64 位上 16 字节。
+        assert_eq!(size_of::<TimeVal>(), 2 * size_of::<c_long>());
+    }
+
+    #[test]
+    fn timeval_keeps_the_microseconds() {
+        let tv = timeval(Duration::from_millis(1250));
+        assert_eq!((tv.tv_sec, tv.tv_usec), (1, 250_000));
+        let huge = timeval(Duration::from_secs(u64::MAX));
+        assert_eq!(huge.tv_sec, c_long::MAX);
+    }
+
+    fn raw(len: u8, flags: u8) -> CanFdFrame {
+        CanFdFrame { can_id: 0x8000_0123, len, flags, _res0: 0, _res1: 0, data: [7; 64] }
+    }
+
+    #[test]
+    fn a_classic_message_has_no_fd_flags() {
+        let mut f = CanFrame::new(0, &[]);
+        // 经典帧第 5 字节是 __pad，可能非零：不能当成 FD 标志。
+        decode_raw(&raw(8, 0x01), CAN_MTU, &mut f).unwrap();
+        assert_eq!((f.id, f.len, f.flags), (0x123, 8, 0));
+        assert!(!f.is_fd());
+    }
+
+    #[test]
+    fn a_short_fd_message_stays_fd() {
+        let mut f = CanFrame::new(0, &[]);
+        decode_raw(&raw(4, 0), CANFD_MTU, &mut f).unwrap();
+        assert_eq!(f.len, 4);
+        assert!(f.is_fd(), "a 4-byte FD frame must be forwarded as FD");
+    }
+
+    #[test]
+    fn a_bad_length_is_clamped_not_a_panic() {
+        let mut f = CanFrame::new(0, &[]);
+        decode_raw(&raw(200, 0), CANFD_MTU, &mut f).unwrap();
+        assert_eq!(f.len, 64);
+        decode_raw(&raw(15, 0), CAN_MTU, &mut f).unwrap();
+        assert_eq!(f.len, 8);
+        assert!(decode_raw(&raw(8, 0), 3, &mut f).is_err());
+    }
+
+    #[test]
+    fn brs_alone_makes_an_fd_frame() {
+        let mut f = CanFrame::new(1, &[1, 2]);
+        assert!(!f.is_fd());
+        f.flags = CANFD_BRS;
+        assert!(f.is_fd());
     }
 }

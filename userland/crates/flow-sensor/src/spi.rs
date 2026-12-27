@@ -4,8 +4,11 @@
 //! - 读寄存器：发 `addr & 0x7F`（最高位 0），再发一个哑元字节，从 MISO 收回数据；
 //! - 写寄存器：发 `addr | 0x80`（最高位 1），紧跟数据字节。
 //!
-//! 一次读写都用**单次** `SPI_IOC_MESSAGE`（2 字节、全双工）完成，保证片选在
-//! 两个字节之间不被拉高——PMW3901 的时序要求地址字节与数据字节之间 CS 保持低。
+//! 一次读写都用**单次** `SPI_IOC_MESSAGE` 完成，保证片选在地址字节与数据字节
+//! 之间不被拉高。读寄存器时数据手册要求地址字节后等 tSRAD（≥ 35 µs）再读数据，
+//! 所以读是两段 transfer：地址段带 50 µs `delay_usecs`（CS 保持低），再收数据。
+//! 读/写结束后在拉高 CS 前再等一段（读 20 µs = tSRR/tSRW，写 45 µs = tSWW/tSWR），
+//! 保证连续访问之间的间隔。延时取值与 Bitcraze 驱动一致或更保守。
 //!
 //! spidev 传输层只在 Linux 编译；`Transport` trait 让驱动核心与具体硬件解耦，
 //! 因此在开发机（非 Linux）上也能编译并跑纯逻辑的单测。
@@ -79,6 +82,13 @@ mod imp {
     // ioctl 方向位：写 = 1 << 30，读 = 2 << 30。
     const IOC_WRITE: u64 = 1 << 30;
 
+    /// 读：地址字节之后、数据字节之前的等待（tSRAD ≥ 35 µs）。
+    const T_SRAD_US: u16 = 50;
+    /// 读完之后到下一次访问（tSRR / tSRW ≥ 20 µs）。
+    const T_AFTER_READ_US: u16 = 20;
+    /// 写完之后到下一次访问（tSWW / tSWR ≥ 45 µs）。
+    const T_AFTER_WRITE_US: u16 = 45;
+
     /// 组装 `_IOW` 型 ioctl 请求码：`_IOW(magic, nr, size)`。
     const fn ioc_write(magic: u64, nr: u64, size: u64) -> u64 {
         IOC_WRITE | (size << 16) | (magic << 8) | nr
@@ -123,16 +133,16 @@ mod imp {
 
             // 模式 3（CPOL=1, CPHA=1）。
             let mode: u8 = SPI_MODE_3;
-            if unsafe { libc::ioctl(fd, spi_ioc_wr_mode() as libc::c_ulong, &mode) } < 0 {
+            if unsafe { libc::ioctl(fd, spi_ioc_wr_mode() as _, &mode) } < 0 {
                 return Err(Error::Io(io::Error::last_os_error()));
             }
             // 8 bit / 字。
             let bpw: u8 = 8;
-            if unsafe { libc::ioctl(fd, spi_ioc_wr_bits_per_word() as libc::c_ulong, &bpw) } < 0 {
+            if unsafe { libc::ioctl(fd, spi_ioc_wr_bits_per_word() as _, &bpw) } < 0 {
                 return Err(Error::Io(io::Error::last_os_error()));
             }
             // 时钟速率。
-            if unsafe { libc::ioctl(fd, spi_ioc_wr_max_speed_hz() as libc::c_ulong, &speed_hz) } < 0
+            if unsafe { libc::ioctl(fd, spi_ioc_wr_max_speed_hz() as _, &speed_hz) } < 0
             {
                 return Err(Error::Io(io::Error::last_os_error()));
             }
@@ -145,23 +155,32 @@ mod imp {
             Self::open(path, 2_000_000)
         }
 
-        /// 一次全双工 transfer：`tx` 写到 MOSI，同时 `rx` 从 MISO 收。
-        fn transfer(&mut self, tx: &[u8], rx: &mut [u8]) -> Result<(), Error> {
-            let mut tr = SpiIocTransfer {
-                tx_buf: tx.as_ptr() as u64,
-                rx_buf: rx.as_ptr() as u64,
+        /// 一段 transfer：`tx` 写到 MOSI，同时收进 `rx`；之后等 `delay_us`
+        /// （CS 保持低，`cs_change = 0`）。
+        fn segment(&self, tx: &[u8], rx: &mut [u8], delay_us: u16) -> SpiIocTransfer {
+            debug_assert_eq!(tx.len(), rx.len());
+            SpiIocTransfer {
+                // 指针经 usize 零扩展成内核要的 __u64（32 位 ARM 上也对）。
+                tx_buf: tx.as_ptr() as usize as u64,
+                // 内核会写这块内存：指针必须来自可变借用。
+                rx_buf: rx.as_mut_ptr() as usize as u64,
                 len: tx.len().min(rx.len()) as u32,
                 speed_hz: self.speed_hz,
-                delay_usecs: 0,
+                delay_usecs: delay_us,
                 bits_per_word: 8,
                 cs_change: 0,
                 tx_nbits: 0,
                 rx_nbits: 0,
                 word_delay_usecs: 0,
                 pad: 0,
-            };
+            }
+        }
+
+        /// 一条 `SPI_IOC_MESSAGE(N)`：几段 transfer，片选全程保持低。
+        fn message<const N: usize>(&mut self, mut trs: [SpiIocTransfer; N]) -> Result<(), Error> {
             let fd = self.file.as_raw_fd();
-            if unsafe { libc::ioctl(fd, spi_ioc_message(1) as libc::c_ulong, &mut tr) } < 0 {
+            // 请求码参数在 glibc 是 unsigned long、在 musl 是 int：`as _` 两边都能编译。
+            if unsafe { libc::ioctl(fd, spi_ioc_message(N as u64) as _, trs.as_mut_ptr()) } < 0 {
                 return Err(Error::Io(io::Error::last_os_error()));
             }
             Ok(())
@@ -170,19 +189,45 @@ mod imp {
 
     impl Transport for SpiDev {
         fn read(&mut self, reg: u8) -> Result<u8, Error> {
-            // 地址最高位清 0 = 读；第二字节为哑元，数据从 MISO[1] 收回。
-            let tx = [reg & 0x7F, 0x00];
-            let mut rx = [0u8; 2];
-            self.transfer(&tx, &mut rx)?;
-            Ok(rx[1])
+            // 地址最高位清 0 = 读；等 tSRAD，再发哑元字节从 MISO 收数据。
+            let addr = [reg & 0x7F];
+            let mut addr_rx = [0u8; 1];
+            let dummy = [0u8; 1];
+            let mut data = [0u8; 1];
+            let a = self.segment(&addr, &mut addr_rx, T_SRAD_US);
+            let d = self.segment(&dummy, &mut data, T_AFTER_READ_US);
+            self.message([a, d])?;
+            Ok(data[0])
         }
 
         fn write(&mut self, reg: u8, value: u8) -> Result<(), Error> {
-            // 地址最高位置 1 = 写；紧跟数据字节。
+            // 地址最高位置 1 = 写；紧跟数据字节，之后等 tSWW。
             let tx = [reg | 0x80, value];
             let mut rx = [0u8; 2];
-            self.transfer(&tx, &mut rx)?;
-            Ok(())
+            let t = self.segment(&tx, &mut rx, T_AFTER_WRITE_US);
+            self.message([t])
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn transfer_struct_matches_the_kernel() {
+            // linux/spi/spidev.h：32 字节，32 位与 64 位相同。
+            assert_eq!(std::mem::size_of::<SpiIocTransfer>(), 32);
+            assert_eq!(std::mem::align_of::<SpiIocTransfer>(), std::mem::align_of::<u64>());
+        }
+
+        #[test]
+        fn ioctl_numbers_match_the_kernel() {
+            // 与 C 里 _IOW('k', nr, type) 展开的值逐一对照。
+            assert_eq!(spi_ioc_message(1), 0x4020_6B00);
+            assert_eq!(spi_ioc_message(2), 0x4040_6B00);
+            assert_eq!(spi_ioc_wr_mode(), 0x4001_6B01);
+            assert_eq!(spi_ioc_wr_bits_per_word(), 0x4001_6B03);
+            assert_eq!(spi_ioc_wr_max_speed_hz(), 0x4004_6B04);
         }
     }
 }

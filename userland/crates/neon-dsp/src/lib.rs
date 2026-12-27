@@ -223,9 +223,14 @@ pub fn vec_mean(a: &[f32]) -> f32 {
 pub struct FirFilter(Fir);
 
 impl FirFilter {
+    /// 最多 64 个抽头, 多出的被截掉。空系数表按单抽头 `[1.0]` (直通) 处理:
+    /// C 侧会把 0 个抽头钳到 1 并读 `coeffs[0]`, 直接把空切片传过去是越界读。
     pub fn new(coeffs: &[f32]) -> Self {
+        const PASSTHROUGH: [f32; 1] = [1.0];
+        let coeffs = if coeffs.is_empty() { &PASSTHROUGH[..] } else { coeffs };
+        let taps = coeffs.len().min(NDSP_FIR_MAX_TAPS);
         let mut f = Fir::default();
-        unsafe { ffi::ndsp_fir_init(&mut f, coeffs.as_ptr(), coeffs.len()) };
+        unsafe { ffi::ndsp_fir_init(&mut f, coeffs.as_ptr(), taps) };
         FirFilter(f)
     }
 
@@ -262,6 +267,59 @@ impl BiquadFilter {
 
     pub fn process(&mut self, x: f32) -> f32 {
         unsafe { ffi::ndsp_biquad_process(&mut self.0, x) }
+    }
+}
+
+/// 级联 biquad (最多 8 级), 每级系数 `[b0, b1, b2, a1, a2]` (a0 = 1)。
+pub struct BiquadCascadeFilter(BiquadCascade);
+
+impl BiquadCascadeFilter {
+    /// 超过 [`BiquadCascadeFilter::MAX_STAGES`] 级返回 `None`。
+    pub fn new(stages: &[[f32; 5]]) -> Option<Self> {
+        if stages.len() > NDSP_BIQUAD_MAX_STAGES {
+            return None;
+        }
+        let mut c = BiquadCascade::default();
+        for (slot, &[b0, b1, b2, a1, a2]) in c.stage.iter_mut().zip(stages) {
+            *slot = Biquad { b0, b1, b2, a1, a2, d1: 0.0, d2: 0.0 };
+        }
+        c.n = stages.len() as u32;
+        unsafe { ffi::ndsp_biquad_cascade_reset(&mut c) };
+        Some(BiquadCascadeFilter(c))
+    }
+
+    pub const MAX_STAGES: usize = NDSP_BIQUAD_MAX_STAGES;
+
+    pub fn reset(&mut self) {
+        unsafe { ffi::ndsp_biquad_cascade_reset(&mut self.0) };
+    }
+
+    pub fn process(&mut self, x: f32) -> f32 {
+        unsafe { ffi::ndsp_biquad_cascade_process(&mut self.0, x) }
+    }
+}
+
+/// 三轴 (例如陀螺 x/y/z) 各一个 biquad, 一次调用用 NEON 3 通道并行算完。
+pub struct Biquad3Filter([Biquad; 3]);
+
+impl Biquad3Filter {
+    /// 三轴可用不同系数, 每轴 `[b0, b1, b2, a1, a2]`。
+    pub fn new(coeffs: [[f32; 5]; 3]) -> Self {
+        Biquad3Filter(coeffs.map(|[b0, b1, b2, a1, a2]| Biquad { b0, b1, b2, a1, a2, d1: 0.0, d2: 0.0 }))
+    }
+
+    pub fn reset(&mut self) {
+        for b in &mut self.0 {
+            unsafe { ffi::ndsp_biquad_reset(b) };
+        }
+    }
+
+    pub fn process(&mut self, x: [f32; 3]) -> [f32; 3] {
+        let mut y = [0.0f32; 3];
+        let [b0, b1, b2] = &mut self.0;
+        let [y0, y1, y2] = &mut y;
+        unsafe { ffi::ndsp_biquad_process3(b0, b1, b2, x[0], x[1], x[2], y0, y1, y2) };
+        y
     }
 }
 
@@ -415,6 +473,29 @@ impl Aes {
         unsafe { ffi::ndsp_aes_decrypt_block(self.ctx(), block.as_ptr(), out.as_mut_ptr()) };
         out
     }
+
+    /// 多块 ECB 加密。长度不是 16 的倍数时返回 `None`。
+    ///
+    /// ECB 对相同明文块给出相同密文块, 会泄露数据的结构; 只用来在它之上搭
+    /// CBC/CTR 等模式, 不要直接用它保护数据。表驱动实现也不是常数时间。
+    pub fn encrypt_ecb(&self, data: &[u8]) -> Option<Vec<u8>> {
+        if !data.len().is_multiple_of(16) {
+            return None;
+        }
+        let mut out = vec![0u8; data.len()];
+        unsafe { ffi::ndsp_aes_encrypt_ecb(self.ctx(), data.as_ptr(), out.as_mut_ptr(), data.len() / 16) };
+        Some(out)
+    }
+
+    /// 多块 ECB 解密。长度不是 16 的倍数时返回 `None`。
+    pub fn decrypt_ecb(&self, data: &[u8]) -> Option<Vec<u8>> {
+        if !data.len().is_multiple_of(16) {
+            return None;
+        }
+        let mut out = vec![0u8; data.len()];
+        unsafe { ffi::ndsp_aes_decrypt_ecb(self.ctx(), data.as_ptr(), out.as_mut_ptr(), data.len() / 16) };
+        Some(out)
+    }
 }
 
 /// C 侧 FIPS-197 自检, 通过返回 true。
@@ -478,6 +559,66 @@ mod tests {
             last = f.process(1.0);
         }
         assert!(approx(last, 2.0, 0.01), "dc gain = {last}");
+    }
+
+    #[test]
+    fn fir_with_no_coefficients_passes_through() {
+        // Used to hand C an empty slice that it then read coeffs[0] from.
+        let mut f = FirFilter::new(&[]);
+        assert_eq!(f.process_block(&[1.0, -2.0, 3.5]), vec![1.0, -2.0, 3.5]);
+    }
+
+    #[test]
+    fn fir_longer_than_64_taps_is_truncated() {
+        let h = [1.0f32 / 100.0; 100];
+        let mut f = FirFilter::new(&h);
+        let mut last = 0.0;
+        for _ in 0..200 {
+            last = f.process(1.0);
+        }
+        assert!(approx(last, 0.64, 1e-4), "dc = {last}");
+    }
+
+    #[test]
+    fn cascade_equals_stages_in_series() {
+        let s1 = [0.05f32, 0.1, 0.05, -1.4, 0.5];
+        let s2 = [0.2f32, 0.0, 0.0, -0.8, 0.0];
+        let mut c = BiquadCascadeFilter::new(&[s1, s2]).unwrap();
+        let mut a = BiquadFilter::new(s1[0], s1[1], s1[2], s1[3], s1[4]);
+        let mut b = BiquadFilter::new(s2[0], s2[1], s2[2], s2[3], s2[4]);
+        for i in 0..50 {
+            let x = (i as f32 * 0.3).sin();
+            let want = b.process(a.process(x));
+            assert!(approx(c.process(x), want, 1e-5));
+        }
+        c.reset();
+        a.reset();
+        b.reset();
+        assert!(approx(c.process(1.0), b.process(a.process(1.0)), 1e-6));
+        assert!(BiquadCascadeFilter::new(&[s1; 9]).is_none());
+        let mut empty = BiquadCascadeFilter::new(&[]).unwrap();
+        assert_eq!(empty.process(4.0), 4.0);
+    }
+
+    #[test]
+    fn three_axis_biquad_equals_three_singles() {
+        let c = [
+            [0.05f32, 0.1, 0.05, -1.4, 0.5],
+            [0.2, 0.0, 0.0, -0.8, 0.0],
+            [1.0, -1.0, 0.0, -0.5, 0.0],
+        ];
+        let mut tri = Biquad3Filter::new(c);
+        let mut singles = c.map(|k| BiquadFilter::new(k[0], k[1], k[2], k[3], k[4]));
+        for i in 0..50 {
+            let x = [(i as f32).sin(), (i as f32 * 0.5).cos(), i as f32 * 0.01];
+            let y = tri.process(x);
+            for axis in 0..3 {
+                let want = singles[axis].process(x[axis]);
+                assert!(approx(y[axis], want, 1e-5), "axis {axis} step {i}: {} != {want}", y[axis]);
+            }
+        }
+        tri.reset();
+        assert_eq!(tri.process([0.0; 3]), [0.0; 3]);
     }
 
     #[test]
@@ -616,6 +757,32 @@ mod tests {
         let pt: [u8; 16] = core::array::from_fn(|i| (i as u8) * 0x11);
         let ct = [0x69, 0xc4, 0xe0, 0xd8, 0x6a, 0x7b, 0x04, 0x30, 0xd8, 0xcd, 0xb7, 0x80, 0x70, 0xb4, 0xc5, 0x5a];
         let aes = Aes::aes128(key);
+        assert_eq!(aes.encrypt_block(pt), ct);
+        assert_eq!(aes.decrypt_block(ct), pt);
+    }
+
+    #[test]
+    fn aes_ecb_matches_block_by_block_and_round_trips() {
+        let key: [u8; 32] = core::array::from_fn(|i| i as u8);
+        let aes = Aes::aes256(key);
+        let data: Vec<u8> = (0..64u8).collect();
+        let enc = aes.encrypt_ecb(&data).unwrap();
+        for (i, chunk) in data.chunks(16).enumerate() {
+            let block: [u8; 16] = chunk.try_into().unwrap();
+            assert_eq!(&enc[i * 16..i * 16 + 16], &aes.encrypt_block(block));
+        }
+        assert_eq!(aes.decrypt_ecb(&enc).unwrap(), data);
+        assert!(aes.encrypt_ecb(&data[..15]).is_none());
+        assert!(aes.decrypt_ecb(&data[..17]).is_none());
+        assert_eq!(aes.encrypt_ecb(&[]).unwrap(), Vec::<u8>::new());
+    }
+
+    #[test]
+    fn aes256_fips197_c3() {
+        let key: [u8; 32] = core::array::from_fn(|i| i as u8);
+        let pt: [u8; 16] = core::array::from_fn(|i| (i as u8) * 0x11);
+        let ct = [0x8e, 0xa2, 0xb7, 0xca, 0x51, 0x67, 0x45, 0xbf, 0xea, 0xfc, 0x49, 0x90, 0x4b, 0x49, 0x60, 0x89];
+        let aes = Aes::aes256(key);
         assert_eq!(aes.encrypt_block(pt), ct);
         assert_eq!(aes.decrypt_block(ct), pt);
     }
