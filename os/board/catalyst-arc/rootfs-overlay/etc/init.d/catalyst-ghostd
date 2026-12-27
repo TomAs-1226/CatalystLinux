@@ -1,9 +1,10 @@
 #!/sbin/openrc-run
-# Catalyst Ghost on the Arc: `ghostd run`, following a rebuilt ghost live
-# and publishing /Catalyst/<base>/{Pose,Ref,State,Cmd} to the robot.
+# Catalyst Ghost on the Arc: `ghostd run`, publishing the Arc's fused pose
+# and its health to the robot (/Catalyst/<base>/{Pose,State,Health}), which
+# FrcCatalyst's CatalystGhost uses while the Arc is alive. With NAME set it
+# also follows that ghost and publishes <base>/{Ref,Cmd}.
 #
-# Off by default: it needs the robot's address, a deploy directory and a
-# ghost's name, which differ per robot. It starts only when
+# Off by default: it needs the robot's address, which differs per robot. It starts only when
 # /data/catalyst/ghostd.conf exists and says ENABLED=yes (a commented
 # example is /etc/catalyst/ghostd.conf.example). Restarted if it stops;
 # what it prints goes to the system log (`logread | grep ghostd`).
@@ -30,11 +31,18 @@ ghost_args() {
 	# shellcheck disable=SC1090
 	[ -r "$CONF" ] && . "$CONF"
 	[ "$ENABLED" = yes ] || return 1
-	if [ -z "$RIO" ] || [ -z "$DEPLOY" ] || [ -z "$NAME" ]; then
-		eerror "$CONF needs RIO, DEPLOY and NAME"
+	if [ -z "$RIO" ]; then
+		eerror "$CONF needs RIO"
 		return 2
 	fi
-	command_args="run --rio $RIO --deploy $DEPLOY --name $NAME"
+	command_args="run --rio $RIO"
+	if [ -n "$NAME" ]; then
+		if [ -z "$DEPLOY" ]; then
+			eerror "$CONF: NAME needs DEPLOY"
+			return 2
+		fi
+		command_args="$command_args --deploy $DEPLOY --name $NAME"
+	fi
 	[ -n "$BASE" ] && command_args="$command_args --base $BASE"
 	if [ -n "$FLOW" ]; then
 		command_args="$command_args --flow $FLOW"

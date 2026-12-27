@@ -2,13 +2,13 @@
 //!
 //! ```text
 //! ghostd rebuild <deploy-dir> <name> [--obstacles "x,y,r;..."] [--speed-scale k] [--dry-run]
-//! ghostd run --rio <address> --deploy <dir> --name <name> [--base Ghost] [--flow /dev/spidevX.Y]
+//! ghostd run --rio <address> [--deploy <dir> --name <name>] [--base Ghost/Rebuilt] [--flow /dev/spidevX.Y]
 //! ```
 
 use std::time::{Duration, Instant};
 
-use catalyst_ghostd::{parse_obstacles, rebuild_ghost, Inputs, LiveGhost, Pose2, RebuildOptions};
-use recovery::landing::{publish_rebuilt, GhostTopics};
+use catalyst_ghostd::{health, parse_obstacles, rebuild_ghost, Inputs, LiveGhost, Pose2, RebuildOptions, Tracker};
+use recovery::landing::GhostTopics;
 use recovery::RecoveryParams;
 use sensor_merge::MergeParams;
 
@@ -20,12 +20,14 @@ ghostd — Catalyst Ghost on the Arc
       simulation, and write <deploy-dir>/ghosts/<name>.rebuilt.csv
       (FrcCatalyst's own format: replay it as the ghost <name>.rebuilt).
 
-  ghostd run --rio <address> --deploy <dir> --name <name> [options]
-      Follow the rebuilt ghost live: read the robot's heading and vision pose
-      from NetworkTables, fuse them with the Arc's flow sensor, grade the
-      pose against the path, and publish /Catalyst/<base>/{Pose,Ref,State,Cmd}.
-        --base <key>          topic base under /Catalyst (default Ghost;
-                              use Ghost/Rebuilt beside FrcCatalyst's own ghost)
+  ghostd run --rio <address> [--deploy <dir> --name <name>] [options]
+      Read the robot's heading and vision pose from NetworkTables, fuse them
+      with the Arc's flow sensor, and publish /Catalyst/<base>/{Pose,State,Health}
+      every cycle. FrcCatalyst's CatalystGhost uses that pose while Health is
+      fresh and falls back to the robot's own when the Arc goes quiet.
+      With --name, also follow that ghost: grade the pose against its path
+      and publish <base>/Ref and <base>/Cmd.
+        --base <key>          topic base under /Catalyst (default Ghost/Rebuilt)
         --yaw-topic <t>       default /Catalyst/IMU/Yaw (degrees)
         --vision-topic <t>    default /Catalyst/Vision/Standalone/Pose ([x, y, rad])
         --flow <spidev>       read a PMW3901 flow sensor, e.g. /dev/spidev0.0
@@ -119,26 +121,40 @@ fn rebuild(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Where `ghostd run` publishes unless `--base` says otherwise. FrcCatalyst's
+/// `GhostReplay` owns `Ghost/Pose`; `CatalystGhost`'s Arc assist reads here.
+const DEFAULT_BASE: &str = "Ghost/Rebuilt";
+
 fn run(args: &[String]) -> Result<(), String> {
     let o = opts(args, &[])?;
     let rio = o.need("rio")?;
-    let dir = o.need("deploy")?;
-    let name = o.need("name")?;
-    let topics = GhostTopics { base: o.get("base").unwrap_or("Ghost").to_string() };
+    let topics = GhostTopics { base: o.get("base").unwrap_or(DEFAULT_BASE).to_string() };
     let yaw_topic = o.get("yaw-topic").unwrap_or("/Catalyst/IMU/Yaw").to_string();
     let vision_topic = o.get("vision-topic").unwrap_or("/Catalyst/Vision/Standalone/Pose").to_string();
     let hz = o.num("hz", 50.0)?.clamp(5.0, 200.0);
 
-    // The path to follow: the rebuilt ghost if there is one, else the raw one.
-    let raw = ghost_replay::load(dir, &format!("{name}.rebuilt"))
-        .or_else(|_| ghost_replay::load(dir, name))
-        .map_err(|e| format!("reading ghost {name:?} under {dir}: {e}"))?;
-    let path = traj_smooth::smooth(&raw, &traj_smooth::SmoothParams::default());
-    if path.points.len() < 2 {
-        return Err(format!("ghost {name:?} gives a path of {} points", path.points.len()));
-    }
-    let reference: Vec<Pose2> = path.points.clone();
-    let mut ghost = LiveGhost::new(path, MergeParams::default(), RecoveryParams::default());
+    // With a ghost named: follow it. Without: only track the pose and serve it.
+    let mut live = match o.get("name") {
+        Some(name) => {
+            let dir = o.need("deploy")?;
+            // The path to follow: the rebuilt ghost if there is one, else the raw one.
+            let raw = ghost_replay::load(dir, &format!("{name}.rebuilt"))
+                .or_else(|_| ghost_replay::load(dir, name))
+                .map_err(|e| format!("reading ghost {name:?} under {dir}: {e}"))?;
+            let path = traj_smooth::smooth(&raw, &traj_smooth::SmoothParams::default());
+            if path.points.len() < 2 {
+                return Err(format!("ghost {name:?} gives a path of {} points", path.points.len()));
+            }
+            let reference: Vec<Pose2> = path.points.clone();
+            eprintln!("ghostd: following {name:?} ({} points), publishing /Catalyst/{}/*", reference.len(), topics.base);
+            Some((LiveGhost::new(path, MergeParams::default(), RecoveryParams::default()), reference))
+        }
+        None => {
+            eprintln!("ghostd: no ghost named: tracking the pose only, publishing /Catalyst/{}/{{Pose,State,Health}}", topics.base);
+            None
+        }
+    };
+    let mut tracker = Tracker::new(MergeParams::default());
 
     let mut flow = flow_sensor_from(&o)?;
 
@@ -148,7 +164,7 @@ fn run(args: &[String]) -> Result<(), String> {
     let period = Duration::from_secs_f64(1.0 / hz);
     let mut last = Instant::now();
     let mut ref_sent = Instant::now() - Duration::from_secs(60);
-    eprintln!("ghostd: following {name:?} ({} points), publishing /Catalyst/{}/*", reference.len(), topics.base);
+    let mut beat: u64 = 0;
 
     loop {
         let now = Instant::now();
@@ -163,27 +179,29 @@ fn run(args: &[String]) -> Result<(), String> {
             }
         }
         if let Some(f) = flow.as_mut() {
-            let omega = ghost.fuser().velocity().2 as f32;
+            let fuser = live.as_ref().map_or(tracker.fuser(), |(g, _)| g.fuser());
+            let omega = fuser.velocity().2 as f32;
             inp.flow = f.read(omega, dt as f32);
         }
 
-        let out = ghost.cycle(dt, &inp);
+        let (fused, state, command) = match live.as_mut() {
+            Some((g, _)) => {
+                let out = g.cycle(dt, &inp);
+                (out.decision.pose, out.decision.state.as_str(), Some(out.command))
+            }
+            None => (tracker.fuse(dt, &inp), "TRACKING", None),
+        };
+        beat += 1;
 
         if nt_out.is_none() {
             nt_out = catalyst_nt::Publisher::connect(rio, "ghostd-pub").ok();
         }
         if let Some(p) = nt_out.as_mut() {
             // The reference is large and does not change: send it every 5 s.
-            let send_ref = ref_sent.elapsed() > Duration::from_secs(5);
-            let r: &[Pose2] = if send_ref { &reference } else { &[] };
-            let mut ok = publish_cycle(p, &topics, out.decision.pose.pose, r, send_ref, out.decision.state);
-            if ok.is_ok() {
-                let c = out.command;
-                ok = p.set(&format!("{}/Cmd", topics.base), catalyst_nt::Value::DoubleArray(vec![c.vx, c.vy, c.omega]));
-            }
-            if ok.is_ok() {
-                ok = p.flush();
-            }
+            let reference = live.as_ref().map(|(_, r)| r.as_slice());
+            let send_ref = reference.is_some() && ref_sent.elapsed() > Duration::from_secs(5);
+            let ok = publish_cycle(p, &topics, &fused, state, beat, command, reference.filter(|_| send_ref))
+                .and_then(|()| p.flush());
             p.pump();
             match ok {
                 Ok(()) if send_ref => ref_sent = Instant::now(),
@@ -202,21 +220,30 @@ fn run(args: &[String]) -> Result<(), String> {
     }
 }
 
+/// One cycle's topics: Pose, State and Health always; Cmd when following;
+/// Ref when it is due.
 fn publish_cycle(
     p: &mut catalyst_nt::Publisher,
     topics: &GhostTopics,
-    pose: Pose2,
-    reference: &[Pose2],
-    send_ref: bool,
-    state: recovery::RebuildState,
+    fused: &sensor_merge::FusedPose,
+    state: &str,
+    beat: u64,
+    command: Option<traj_replan::Command>,
+    reference: Option<&[Pose2]>,
 ) -> Result<(), String> {
-    if send_ref {
-        publish_rebuilt(p, topics, pose, reference, state)
-    } else {
-        use recovery::landing::GhostSink;
-        p.pose2d(&topics.pose(), pose.x, pose.y, pose.theta_deg.to_radians())?;
-        p.string(&topics.state(), state.as_str())
+    use recovery::landing::GhostSink;
+    let pose = fused.pose;
+    p.pose2d(&topics.pose(), pose.x, pose.y, pose.theta_deg.to_radians())?;
+    p.string(&topics.state(), state)?;
+    p.set(&format!("{}/Health", topics.base), catalyst_nt::Value::DoubleArray(health(beat, fused).to_vec()))?;
+    if let Some(c) = command {
+        p.set(&format!("{}/Cmd", topics.base), catalyst_nt::Value::DoubleArray(vec![c.vx, c.vy, c.omega]))?;
     }
+    if let Some(r) = reference {
+        let poses: Vec<(f64, f64, f64)> = r.iter().map(|q| (q.x, q.y, q.theta_deg.to_radians())).collect();
+        p.pose2d_array(&topics.reference(), &poses)?;
+    }
+    Ok(())
 }
 
 /// The Arc's PMW3901, when `--flow` names its spidev.

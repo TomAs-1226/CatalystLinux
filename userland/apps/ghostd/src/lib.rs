@@ -23,7 +23,7 @@ use std::path::PathBuf;
 
 use ghost_replay::Sample;
 use recovery::{Decision, RecoveryAction, RecoveryMonitor, RecoveryParams};
-use sensor_merge::{MergeParams, Obs, PoseFuser};
+use sensor_merge::{FusedPose, MergeParams, Obs, PoseFuser};
 use traj_replan::{Command, Dwa, Obstacle, PurePursuit, RebuildParams, RebuiltTrajectory};
 use traj_smooth::{ReferencePath, SmoothParams, SmoothStats};
 
@@ -128,42 +128,45 @@ pub struct Output {
 #[derive(Debug, Clone)]
 pub struct LiveGhost {
     path: ReferencePath,
-    fuser: PoseFuser,
+    tracker: Tracker,
     monitor: RecoveryMonitor,
     follower: PurePursuit,
     dwa: Dwa,
     command: Command,
+}
+
+/// The pose half of the live loop: the filter, fed the robot's gyro, its
+/// vision pose and the Arc's flow sensor. [`LiveGhost`] runs one; `ghostd run`
+/// with no ghost named runs one on its own, so the Arc serves FrcCatalyst a
+/// better pose (`CatalystGhost`'s Arc assist) without following anything.
+#[derive(Debug, Clone)]
+pub struct Tracker {
+    fuser: PoseFuser,
     /// Field heading minus gyro yaw, learnt once vision has placed the robot.
     yaw_offset: Option<f64>,
 }
 
-fn zero() -> Command {
-    Command { vx: 0.0, vy: 0.0, omega: 0.0 }
-}
-
-impl LiveGhost {
-    pub fn new(path: ReferencePath, merge: MergeParams, rec: RecoveryParams) -> Self {
-        LiveGhost {
-            path,
-            fuser: PoseFuser::new(merge),
-            monitor: RecoveryMonitor::new(rec),
-            follower: PurePursuit::default(),
-            dwa: Dwa::default(),
-            command: zero(),
-            yaw_offset: None,
-        }
-    }
-
-    pub fn path(&self) -> &ReferencePath {
-        &self.path
+impl Tracker {
+    pub fn new(merge: MergeParams) -> Self {
+        Tracker { fuser: PoseFuser::new(merge), yaw_offset: None }
     }
 
     pub fn fuser(&self) -> &PoseFuser {
         &self.fuser
     }
 
-    /// Run one cycle `dt` seconds after the last.
-    pub fn cycle(&mut self, dt: f64, inp: &Inputs) -> Output {
+    /// The pose filter, to reset it from a trusted pose.
+    pub fn fuser_mut(&mut self) -> &mut PoseFuser {
+        &mut self.fuser
+    }
+
+    /// Forget the gyro's offset: the pose it was learnt from has turned out wrong.
+    pub fn forget_yaw_offset(&mut self) {
+        self.yaw_offset = None;
+    }
+
+    /// Feed one cycle's inputs, `dt` seconds after the last, and return the estimate.
+    pub fn fuse(&mut self, dt: f64, inp: &Inputs) -> FusedPose {
         let dt = if dt.is_finite() && dt > 0.0 { dt } else { 0.0 };
         let mut first = true;
         let mut step = |f: &mut PoseFuser, o: Obs| {
@@ -189,11 +192,56 @@ impl LiveGhost {
             // Nothing new: still let the filter's clock run.
             self.fuser.update(dt, Obs::Yaw { theta_deg: f32::NAN });
         }
+        self.fuser.estimate()
+    }
+}
 
-        let decision = self.monitor.step(dt, &mut self.fuser, &self.path);
+/// What `ghostd run` publishes on `<base>/Health` every cycle, so FrcCatalyst
+/// can tell a live Arc from a dead one and a good pose from a guess:
+/// `[beat, ok, position sigma m, heading sigma deg]`. `beat` counts cycles
+/// and changes every cycle even when the robot stands still; `ok` is 1 when
+/// the filter has an absolute fix and is inside its own limits, else 0.
+pub fn health(beat: u64, fused: &FusedPose) -> [f64; 4] {
+    [
+        beat as f64,
+        if fused.ok { 1.0 } else { 0.0 },
+        fused.pos_sigma(),
+        fused.heading_sigma_deg(),
+    ]
+}
+
+fn zero() -> Command {
+    Command { vx: 0.0, vy: 0.0, omega: 0.0 }
+}
+
+impl LiveGhost {
+    pub fn new(path: ReferencePath, merge: MergeParams, rec: RecoveryParams) -> Self {
+        LiveGhost {
+            path,
+            tracker: Tracker::new(merge),
+            monitor: RecoveryMonitor::new(rec),
+            follower: PurePursuit::default(),
+            dwa: Dwa::default(),
+            command: zero(),
+        }
+    }
+
+    pub fn path(&self) -> &ReferencePath {
+        &self.path
+    }
+
+    pub fn fuser(&self) -> &PoseFuser {
+        self.tracker.fuser()
+    }
+
+    /// Run one cycle `dt` seconds after the last.
+    pub fn cycle(&mut self, dt: f64, inp: &Inputs) -> Output {
+        let dt = if dt.is_finite() && dt > 0.0 { dt } else { 0.0 };
+        self.tracker.fuse(dt, inp);
+        let decision = self.monitor.step(dt, &mut self.tracker.fuser, &self.path);
         if decision.reset_from_vision {
             // The gyro's offset was learnt from a pose that has turned out wrong.
-            self.yaw_offset = None;
+            self.tracker.forget_yaw_offset();
         }
         let pose = decision.pose.pose;
         let s = decision.error.map(|e| e.s).unwrap_or(0.0);
@@ -345,7 +393,7 @@ mod tests {
                 y += 0.6; // the hit: real, but the flow sensor never saw it
                 shoved = true;
                 // A hard jolt on the IMU.
-                g.fuser.update(0.0, Obs::Imu(imu_fusion::Sample {
+                g.tracker.fuser.update(0.0, Obs::Imu(imu_fusion::Sample {
                     ang_vel: Default::default(),
                     lin_acc: imu_fusion::Vec3::new(0.0, 40.0, 0.0),
                 }));
@@ -363,5 +411,29 @@ mod tests {
         assert!(shoved);
         assert!((x - end.x).hypot(y - end.y) < 0.15, "ended at ({x:.2}, {y:.2}), path ends at {end:?}; states {saw:?}");
         assert!(saw.contains("FOLLOW") && saw.contains("RECOVERY"), "{saw:?}");
+    }
+
+    /// With no ghost to follow, the tracker alone still places the robot, and
+    /// its health says when the pose can be trusted.
+    #[test]
+    fn tracker_alone_serves_a_pose_and_its_health() {
+        let mut t = Tracker::new(MergeParams::default());
+        let f = t.fuse(0.02, &Inputs { yaw_deg: Some(45.0), ..Default::default() });
+        let h = health(1, &f);
+        assert_eq!((h[0], h[1]), (1.0, 0.0), "no fix yet: {h:?}");
+
+        let at = Pose2 { x: 3.0, y: 2.0, theta_deg: 30.0 };
+        t.fuse(0.02, &Inputs { vision: Some(at), flow: Some((0.0, 0.0)), yaw_deg: Some(45.0) });
+        let mut f = t.fuse(0.02, &Inputs { flow: Some((0.0, 0.0)), yaw_deg: Some(45.0), ..Default::default() });
+        // Then 1 m forward on the flow sensor, heading held by the gyro.
+        for _ in 0..50 {
+            f = t.fuse(0.02, &Inputs { flow: Some((0.02, 0.0)), yaw_deg: Some(45.0), ..Default::default() });
+        }
+        let (s, c) = 30f64.to_radians().sin_cos();
+        assert!((f.pose.x - (3.0 + c)).abs() < 0.1 && (f.pose.y - (2.0 + s)).abs() < 0.1, "{f:?}");
+        assert!((f.pose.theta_deg - 30.0).abs() < 1.0, "{f:?}");
+        let h = health(52, &f);
+        assert_eq!((h[0], h[1]), (52.0, 1.0), "{h:?}");
+        assert!(h[2] > 0.0 && h[2] < 0.5 && h[3] < 5.0, "{h:?}");
     }
 }

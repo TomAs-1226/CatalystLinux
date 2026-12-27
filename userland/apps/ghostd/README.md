@@ -36,9 +36,19 @@ nothing.
 ## Run (live)
 
 ```sh
-ghostd run --rio 10.58.5.2 --deploy /home/lvuser/deploy --name auto-left --base Ghost/Rebuilt \
-           --flow /dev/spidev0.0 --flow-cpm 4000 --flow-offset 0.10,0.0
+# Match use: serve the fused pose and health to the Systemcore, follow nothing.
+ghostd run --rio 10.58.5.2 --flow /dev/spidev1.1 --flow-cpm 4000 --flow-offset 0.10,0.0
+
+# Also follow a ghost on the Arc and publish Ref and Cmd.
+ghostd run --rio 10.58.5.2 --deploy /data/ghost/deploy --name auto-left --flow /dev/spidev1.1
 ```
+
+The Systemcore runs the ghost (FrcCatalyst's `CatalystGhost`); the Arc is an
+extra sensor board. With `.arcAssist()` on the robot, `CatalystGhost` drives by
+this pose while `Health` keeps beating and says the pose is good, and by the
+robot's own pose (from the last good correction) when the Arc dies, so a
+burnt-out Arc slows correction but never stops the autonomous. See
+FrcCatalyst's `docs/advanced/ghost.md`, "With a Catalyst Arc".
 
 | input | from | notes |
 |---|---|---|
@@ -48,17 +58,19 @@ ghostd run --rio 10.58.5.2 --deploy /home/lvuser/deploy --name auto-left --base 
 
 | output | type | |
 |---|---|---|
-| `/Catalyst/<base>/Pose` | `struct:Pose2d` | fused pose |
-| `/Catalyst/<base>/Ref` | `struct:Pose2d[]` | the reference path, every 5 s |
-| `/Catalyst/<base>/State` | string | `FOLLOW`, `REPLAN`, `RECOVERY`, `STOPPED` |
-| `/Catalyst/<base>/Cmd` | `double[3]` | field-relative `[vx m/s, vy m/s, omega rad/s]`; zero on Stop |
+| `/Catalyst/<base>/Pose` | `struct:Pose2d` | fused pose, every cycle |
+| `/Catalyst/<base>/Health` | `double[4]` | `[beat, ok, position sigma m, heading sigma deg]`, every cycle; `beat` counts cycles, so it changes even when the robot stands still |
+| `/Catalyst/<base>/State` | string | `TRACKING` with no ghost named; else `FOLLOW`, `REPLAN`, `RECOVERY`, `STOPPED` |
+| `/Catalyst/<base>/Ref` | `struct:Pose2d[]` | with `--name`: the reference path, every 5 s |
+| `/Catalyst/<base>/Cmd` | `double[3]` | with `--name`: field-relative `[vx m/s, vy m/s, omega rad/s]`; zero on Stop |
 
 `Cmd` is new: nothing in FrcCatalyst reads it. It is there for a robot-side
 command that wants to drive the Arc's plan; until one does, ghostd only
 watches and reports. The robot always keeps the final say.
 
-`--base` defaults to the spec's `Ghost`. FrcCatalyst's own `GhostReplay` also
-publishes `Ghost/Pose`, so when both run use `--base Ghost/Rebuilt`.
+`--base` defaults to `Ghost/Rebuilt` (changed 2026-12-27 from the spec's
+`Ghost`): FrcCatalyst's own `GhostReplay` publishes `Ghost/Pose`, and
+`CatalystGhost`'s Arc assist reads `Ghost/Rebuilt`.
 
 ## Tests
 

@@ -15,16 +15,20 @@ ENABLED=no
 # The robot's address: the roboRIO or Systemcore, 10.TE.AM.2.
 RIO=10.58.5.2
 
+# Leave NAME empty for match use: the Arc then only serves its fused pose and
+# health, and the robot's CatalystGhost drives (falling back to the robot's
+# own pose if the Arc dies). Set NAME to have the Arc also follow that ghost
+# and publish Ref and Cmd, which nothing on the robot reads yet.
+#
 # The directory that holds ghosts/<name>.csv and ghosts/<name>.rebuilt.csv:
 # a copy of the robot's deploy directory on the Arc. Make the .rebuilt.csv
 # first with `ghostd rebuild <deploy> <name>`.
 DEPLOY=/data/ghost/deploy
-
-# The ghost to follow (without .csv).
-NAME=auto-left
+# The ghost to follow (without .csv), or empty.
+NAME=
 
 # Topic base under /Catalyst. FrcCatalyst's own GhostReplay publishes
-# Ghost/Pose, so beside it use Ghost/Rebuilt.
+# Ghost/Pose, and CatalystGhost's Arc assist reads Ghost/Rebuilt: keep it.
 BASE=Ghost/Rebuilt
 
 # The PMW3901 on the FLOW header is /dev/spidev1.1 on the Arc. Leave FLOW
