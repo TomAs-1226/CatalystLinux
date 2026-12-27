@@ -6,7 +6,10 @@
 
 # arc-run from userland/crates/arc-runtime (and catalyst-appkg, whose package
 # and signature code it uses), built inside the userland workspace so the
-# workspace's Cargo.lock pins every dependency (--locked). Cargo fetches only
+# workspace's Cargo.lock pins the dependencies it lists. Not --locked: that
+# lock file lags the workspace (crates added since are not in it), so cargo
+# adds the missing entries to the build's copy and keeps every pinned
+# version as it is. Cargo fetches only
 # the crates arc-run needs, into Buildroot's cargo home in the download
 # directory, so a second build finds them there.
 #
@@ -21,7 +24,7 @@ CATALYST_ARC_RUN_RUST_DIR = $(@D)/target/$(RUSTC_TARGET_NAME)/release
 
 define CATALYST_ARC_RUN_BUILD_CMDS
 	cd $(@D) && $(TARGET_MAKE_ENV) $(TARGET_CONFIGURE_OPTS) $(PKG_CARGO_ENV) \
-		cargo build --release --locked -p catalyst-arc-runtime --bin arc-run
+		cargo build --release -p catalyst-arc-runtime --bin arc-run
 endef
 
 # The crate's example program goes with it, to try on a fresh card:

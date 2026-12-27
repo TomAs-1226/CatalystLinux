@@ -5,7 +5,7 @@
 ################################################################################
 
 # ghostd from userland/apps/ghostd, built inside the userland workspace as
-# catalyst-arc-run is (see there): --locked against its Cargo.lock, crates
+# catalyst-arc-run is (see there): pinned by its Cargo.lock (not --locked), crates
 # fetched by cargo into Buildroot's cargo home in the download directory.
 CATALYST_GHOSTD_VERSION = 0.1.0
 CATALYST_GHOSTD_SITE = $(BR2_EXTERNAL_CATALYST_PATH)/../userland
@@ -15,7 +15,7 @@ CATALYST_GHOSTD_DEPENDENCIES = host-rustc
 
 define CATALYST_GHOSTD_BUILD_CMDS
 	cd $(@D) && $(TARGET_MAKE_ENV) $(TARGET_CONFIGURE_OPTS) $(PKG_CARGO_ENV) \
-		cargo build --release --locked -p catalyst-ghostd --bin ghostd
+		cargo build --release -p catalyst-ghostd --bin ghostd
 endef
 
 define CATALYST_GHOSTD_INSTALL_TARGET_CMDS
