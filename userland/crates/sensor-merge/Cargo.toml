@@ -1,0 +1,10 @@
+[package]
+name = "sensor-merge"
+description = "Multi-sensor pose fusion for the Catalyst Arc: an EKF over gyro, accelerometer, optical flow, Pigeon yaw and AprilTag poses, giving a field pose with its covariance (Catalyst Ghost, stage 2)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+imu-fusion.workspace = true
+ghost-replay.workspace = true

@@ -1,0 +1,9 @@
+[package]
+name = "traj-smooth"
+description = "Catalyst Ghost, stage 1: turns a recorded drive (noisy, slipping, unevenly sampled) into an evenly spaced, curvature-continuous reference path."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ghost-replay.workspace = true

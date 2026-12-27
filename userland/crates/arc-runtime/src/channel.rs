@@ -249,6 +249,16 @@ impl MockHardware {
     }
 }
 
+/// `Channel` is a public enum, so a host can build `Channel::Led(200)` without
+/// going through `Channel::parse`: an out-of-range index is an error, not a panic.
+fn index<T>(slots: &[T], i: u8, ch: Channel) -> Result<&T> {
+    slots.get(i as usize).ok_or_else(|| Error::new(format!("`{}` does not exist", ch.name())))
+}
+
+fn index_mut<T>(slots: &mut [T], i: u8, ch: Channel) -> Result<&mut T> {
+    slots.get_mut(i as usize).ok_or_else(|| Error::new(format!("`{}` does not exist", ch.name())))
+}
+
 impl Hardware for MockHardware {
     fn now_ms(&self) -> u64 {
         match self.fixed_clock {
@@ -268,8 +278,8 @@ impl Hardware for MockHardware {
             Channel::AccelZ => Value::Number(self.accel[2]),
             Channel::FlowDx => Value::Number(self.flow[0]),
             Channel::FlowDy => Value::Number(self.flow[1]),
-            Channel::DigitalIn(i) => Value::Bool(self.din[i as usize]),
-            Channel::Adc(i) => Value::Number(self.adc[i as usize]),
+            Channel::DigitalIn(i) => Value::Bool(*index(&self.din, i, ch)?),
+            Channel::Adc(i) => Value::Number(*index(&self.adc, i, ch)?),
             Channel::CanId => match &self.last_can {
                 Some((id, _)) => Value::Number(*id as f64),
                 None => return Err(Error::new("no CAN frame received yet")),
@@ -291,9 +301,9 @@ impl Hardware for MockHardware {
     fn write(&mut self, ch: Channel, v: &Value) -> Result<()> {
         let n = v.as_number()?;
         match ch {
-            Channel::Led(i) => self.leds[i as usize] = n,
-            Channel::Pwm(i) => self.pwm[i as usize] = n,
-            Channel::Gpio(i) => self.gpio[i as usize] = n != 0.0,
+            Channel::Led(i) => *index_mut(&mut self.leds, i, ch)? = n,
+            Channel::Pwm(i) => *index_mut(&mut self.pwm, i, ch)? = n,
+            Channel::Gpio(i) => *index_mut(&mut self.gpio, i, ch)? = n != 0.0,
             _ => return Err(Error::new(format!("`{}` cannot be written", ch.name()))),
         }
         Ok(())
@@ -315,5 +325,27 @@ impl Hardware for MockHardware {
 
     fn poll_events(&mut self) -> Vec<String> {
         std::mem::take(&mut self.events)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn channels_parse_and_name_round_trip() {
+        for name in ["imu.yaw", "accel.z", "flow.dx", "din.7", "adc.0", "can.id", "uart.rx", "millis", "led.3", "pwm.7", "gpio.0"] {
+            assert_eq!(Channel::parse(name).unwrap().name(), name);
+        }
+        assert!(Channel::parse("din.8").is_err());
+        assert!(Channel::parse("led").is_err());
+        assert!(Channel::parse("millis.1").is_err());
+    }
+
+    #[test]
+    fn an_out_of_range_index_is_an_error_not_a_panic() {
+        let mut hw = MockHardware::default();
+        assert!(hw.read(Channel::DigitalIn(200)).is_err());
+        assert!(hw.write(Channel::Led(8), &Value::Number(1.0)).is_err());
     }
 }

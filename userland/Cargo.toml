@@ -22,6 +22,12 @@ members = [
     "crates/ghost-replay",
     "crates/neon-dsp",
     "crates/arc-runtime",
+    # Catalyst Ghost: rebuilding a recorded drive into a path the robot can
+    # follow — fuse the sensors, smooth the path, avoid obstacles, recover.
+    "crates/sensor-merge",
+    "crates/traj-smooth",
+    "crates/traj-replan",
+    "crates/recovery",
 ]
 
 [workspace.package]
@@ -48,6 +54,10 @@ imu-fusion = { path = "crates/imu-fusion" }
 ghost-replay = { path = "crates/ghost-replay" }
 neon-dsp = { path = "crates/neon-dsp" }
 catalyst-arc-runtime = { path = "crates/arc-runtime" }
+sensor-merge = { path = "crates/sensor-merge" }
+traj-smooth = { path = "crates/traj-smooth" }
+traj-replan = { path = "crates/traj-replan" }
+recovery = { path = "crates/recovery" }
 
 # The device build: small, fast, no unwinding tables.
 [profile.release]

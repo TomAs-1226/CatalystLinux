@@ -3,7 +3,7 @@
 Catalyst Arc (RK3506G2) 上的 FRC CAN 传感器节点 + 电机指令网关。
 
 板子作为机器人总线上的低延迟 CAN 节点：广播 IMU 姿态 / 里程计 / 开关量输入，
-同时把主控的电机指令透传给外部电机控制器（REV SPARK MAX / CTRE Talon FX）。
+同时把主控的电机指令帧原样透传到另一条总线（`MotorGateway::relay`）。
 
 底层用 Linux **socketcan**（`PF_CAN` + `CAN_RAW`）以 libc 原始 FFI 实现，**零外部依赖**。
 支持 **CAN 2.0B**（29-bit 扩展帧）与 **CAN FD**。
@@ -66,7 +66,9 @@ FIRST 规范把 29 位扩展帧 ID 划分为 5 个字段：
 
 ## 电机指令帧
 
-遵循 FIRST 电机控制器 API 约定（REV / CTRE 一致）：
+按 FRC CAN 规范里通用的（Jaguar 时代）电机控制器 API 表编码。**REV SPARK MAX/Flex 与
+CTRE Talon FX 不实现这张表**（各用私有协议，并要 roboRIO 心跳），所以这些构造函数驱动不了它们；
+只适合照这张表实现的设备（如 Team Use 自制控制器）。f32 载荷是本 crate 的约定。未上真机验证。
 
 | API Class | 模式 |
 |-----------|------|
@@ -101,9 +103,10 @@ can.send(&DioInputs { bits: 0b0000_0101 }.frame(0))?;
 // 电机指令网关：can0 收主控指令，can1 透传给电机控制器
 let gw = MotorGateway::open("can0", "can1")?;
 gw.relay()?;                                  // 读一帧并透传
-gw.set_speed(manufacturer::REV, 3, 0.5)?;     // SPARK MAX #3 半速
-gw.command(manufacturer::REV, 3, &MotorCommand::position(12.0))?;
-gw.enable(manufacturer::REV, 3)?;
+// 下面三行发的是通用表的帧，只对按该表实现的控制器有效（SPARK MAX / Talon FX 不认）。
+gw.set_speed(manufacturer::TEAM_USE, 3, 0.5)?;
+gw.command(manufacturer::TEAM_USE, 3, &MotorCommand::position(12.0))?;
+gw.enable(manufacturer::TEAM_USE, 3)?;
 ```
 
 ## cansend 测试示例

@@ -57,12 +57,21 @@ impl Arg {
     }
 }
 
-/// A number literal: decimal, or `0x` hex (for CAN bytes).
+/// A number literal: decimal, or `0x` hex (CAN bytes, and CAN ids up to the
+/// 29-bit extended range). Only words that start like a number count, so a
+/// variable called `inf` or `nan` stays a variable, and `1e999` (infinite) is
+/// not a literal.
 fn number(word: &str) -> Option<f64> {
     if let Some(hex) = word.strip_prefix("0x").or_else(|| word.strip_prefix("0X")) {
-        u8::from_str_radix(hex, 16).ok().map(|b| b as f64)
+        u32::from_str_radix(hex, 16).ok().map(f64::from)
     } else {
-        word.parse::<f64>().ok()
+        let starts_numeric = word
+            .trim_start_matches(['-', '+'])
+            .starts_with(|c: char| c.is_ascii_digit() || c == '.');
+        if !starts_numeric {
+            return None;
+        }
+        word.parse::<f64>().ok().filter(|n| n.is_finite())
     }
 }
 
@@ -113,6 +122,16 @@ pub enum Instr {
     RecordClose,
 }
 
+/// A variable an instruction writes: it must be a name, or it could never be
+/// read back (`let 5 3` would set a variable no operand can name).
+fn var(tokens: &[String], line: usize, i: usize) -> Result<String> {
+    let t = need(tokens, line, i, "variable")?;
+    if !crate::lex::is_ident(&t) {
+        return Err(Error::parse(line, format!("`{t}` is not a variable name")));
+    }
+    Ok(t)
+}
+
 fn need(tokens: &[String], line: usize, i: usize, what: &str) -> Result<String> {
     tokens
         .get(i)
@@ -148,31 +167,35 @@ fn text(tokens: &[String], i: usize) -> String {
 impl Instr {
     /// Parse one instruction from a tokenised line (the opcode first).
     pub fn parse(tokens: &[String], line: usize) -> Result<Instr> {
-        let m = tokens[0].to_ascii_lowercase();
+        let Some(first) = tokens.first() else {
+            return Err(Error::parse(line, "an empty instruction"));
+        };
+        let m = first.to_ascii_lowercase();
+        let v = |i: usize| var(tokens, line, i);
         let n = |i: usize, what: &str| need(tokens, line, i, what);
         let a = |i: usize, what: &str| arg(tokens, line, i, what);
         let l = |i: usize| label(tokens, line, i);
         let ch = |i: usize| channel(tokens, line, i);
 
         Ok(match m.as_str() {
-            "let" | "set" => Instr::Let { dst: n(1, "variable")?, src: a(2, "value")? },
-            "read" => Instr::Read { dst: n(1, "variable")?, chan: ch(2)? },
+            "let" | "set" => Instr::Let { dst: v(1)?, src: a(2, "value")? },
+            "read" => Instr::Read { dst: v(1)?, chan: ch(2)? },
             "write" => Instr::Write { chan: ch(1)?, value: a(2, "value")? },
-            "add" => Instr::Add { dst: n(1, "variable")?, a: a(2, "left")?, b: a(3, "right")? },
-            "sub" => Instr::Sub { dst: n(1, "variable")?, a: a(2, "left")?, b: a(3, "right")? },
-            "mul" => Instr::Mul { dst: n(1, "variable")?, a: a(2, "left")?, b: a(3, "right")? },
-            "div" => Instr::Div { dst: n(1, "variable")?, a: a(2, "left")?, b: a(3, "right")? },
-            "mod" => Instr::Mod { dst: n(1, "variable")?, a: a(2, "left")?, b: a(3, "right")? },
-            "neg" => Instr::Neg { dst: n(1, "variable")?, a: a(2, "value")? },
-            "abs" => Instr::Abs { dst: n(1, "variable")?, a: a(2, "value")? },
+            "add" => Instr::Add { dst: v(1)?, a: a(2, "left")?, b: a(3, "right")? },
+            "sub" => Instr::Sub { dst: v(1)?, a: a(2, "left")?, b: a(3, "right")? },
+            "mul" => Instr::Mul { dst: v(1)?, a: a(2, "left")?, b: a(3, "right")? },
+            "div" => Instr::Div { dst: v(1)?, a: a(2, "left")?, b: a(3, "right")? },
+            "mod" => Instr::Mod { dst: v(1)?, a: a(2, "left")?, b: a(3, "right")? },
+            "neg" => Instr::Neg { dst: v(1)?, a: a(2, "value")? },
+            "abs" => Instr::Abs { dst: v(1)?, a: a(2, "value")? },
             "clamp" => Instr::Clamp {
-                dst: n(1, "variable")?,
+                dst: v(1)?,
                 v: a(2, "value")?,
                 lo: a(3, "low")?,
                 hi: a(4, "high")?,
             },
             "map" => Instr::Map {
-                dst: n(1, "variable")?,
+                dst: v(1)?,
                 v: a(2, "value")?,
                 in_lo: a(3, "in low")?,
                 in_hi: a(4, "in high")?,
@@ -247,5 +270,55 @@ impl Instr {
                 ))
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::lex::tokenize;
+
+    fn parse(line: &str) -> Result<Instr> {
+        Instr::parse(&tokenize(line), 1)
+    }
+
+    #[test]
+    fn literals() {
+        assert_eq!(Arg::parse("0xA5"), Arg::Lit(Value::Number(165.0)));
+        assert_eq!(Arg::parse("0x123"), Arg::Lit(Value::Number(291.0)));
+        assert_eq!(Arg::parse("-1.5"), Arg::Lit(Value::Number(-1.5)));
+        assert_eq!(Arg::parse(".5"), Arg::Lit(Value::Number(0.5)));
+        assert_eq!(Arg::parse("\"hi there\""), Arg::Lit(Value::Text("hi there".into())));
+        // Words Rust's float parser would take are variables here.
+        assert_eq!(Arg::parse("inf"), Arg::Var("inf".into()));
+        assert_eq!(Arg::parse("nan"), Arg::Var("nan".into()));
+        assert_eq!(Arg::parse("infinity"), Arg::Var("infinity".into()));
+        // Out of range, so not a literal: an unset variable at run time.
+        assert_eq!(Arg::parse("1e999"), Arg::Var("1e999".into()));
+    }
+
+    #[test]
+    fn an_empty_token_list_is_an_error_not_a_panic() {
+        assert!(Instr::parse(&[], 3).is_err());
+    }
+
+    #[test]
+    fn a_destination_must_be_a_name() {
+        assert!(parse("let 5 3").is_err());
+        assert!(parse("add 0x10 a b").is_err());
+        assert!(parse("let speed 3").is_ok());
+    }
+
+    #[test]
+    fn missing_operands_are_errors() {
+        for line in ["let", "let x", "read x", "read x nope.y", "if a <> b goto l", "log loud hi", "record seek", "frob"] {
+            assert!(parse(line).is_err(), "{line}");
+        }
+    }
+
+    #[test]
+    fn if_and_on_accept_an_optional_goto() {
+        assert_eq!(parse("if a > 1 goto out").unwrap(), parse("if a > 1 out").unwrap());
+        assert_eq!(parse("on can goto rx").unwrap(), parse("on CAN rx").unwrap());
     }
 }

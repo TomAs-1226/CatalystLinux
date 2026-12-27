@@ -43,7 +43,7 @@ fn run() {
 
     // 陀螺补偿示例：请按实际安装填偏移与标定系数，这里仅演示占位。
     // TODO(校准)：offset_x_m / offset_y_m / counts_per_meter 需实测。
-    let _gyro = RotationCompensator::new(RotationConfig::new(0.0, 0.0, 4000.0));
+    let gyro = RotationCompensator::new(RotationConfig::new(0.0, 0.0, 4000.0));
 
     let mut odom = Integrator::new();
     let mut last = Instant::now();
@@ -55,12 +55,13 @@ fn run() {
                 last = Instant::now();
                 let p = odom.integrate(r.delta_x, r.delta_y);
                 // 注：这里的角速度应来自 IMU（LSM6DS3TR-C），示例用 0 占位。
-                // let (dx, dy) = gyro.compensate(r.delta_x, r.delta_y, omega_z, dt.as_secs_f32());
+                let omega_z = 0.0;
+                let (dx, dy) = gyro.compensate(r.delta_x, r.delta_y, omega_z, dt.as_secs_f32());
                 println!(
-                    "motion={} dx={:>6} dy={:>6} | pos=({:>10.1}, {:>10.1}) | squal={:>3} shutter={:>5}",
+                    "motion={} dx={:>6.1} dy={:>6.1} | pos=({:>10.1}, {:>10.1}) | squal={:>3} shutter={:>5}",
                     r.motion_detected(),
-                    r.delta_x,
-                    r.delta_y,
+                    dx,
+                    dy,
                     p.x_counts,
                     p.y_counts,
                     r.squal,

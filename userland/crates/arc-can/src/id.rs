@@ -39,18 +39,23 @@ pub mod device_type {
 pub mod manufacturer {
     pub const BROADCAST: u8 = 0;
     pub const NI: u8 = 1;
-    pub const LIMELIGHT: u8 = 2;
-    pub const FIRST: u8 = 3;
+    /// Luminary Micro (the original Jaguar). Not Limelight: Limelight has no
+    /// manufacturer code in the FRC CAN table.
+    pub const LUMINARY_MICRO: u8 = 2;
+    /// DEKA (not "FIRST").
+    pub const DEKA: u8 = 3;
     /// Cross the Road Electronics（Talon FX 等）。
     pub const CTRE: u8 = 4;
     /// REV Robotics（SPARK MAX 等）。
     pub const REV: u8 = 5;
     pub const GRAPPLE: u8 = 6;
-    pub const MS: u8 = 7;
+    /// MindSensors.
+    pub const MINDSENSORS: u8 = 7;
     /// 团队自制设备（Team Use）。
     pub const TEAM_USE: u8 = 8;
     pub const KAUAI_LABS: u8 = 9;
     pub const COPPERFORGE: u8 = 10;
+    /// Playing With Fusion.
     pub const PWF: u8 = 11;
     pub const STUDICA: u8 = 12;
     pub const THE_THRIFTY_BOT: u8 = 13;
@@ -147,6 +152,33 @@ mod tests {
         assert_eq!(id.api_index, 1);
         assert_eq!(id.device_id, 0);
         assert_eq!(id.api_id(), 0x61);
+    }
+
+    #[test]
+    fn manufacturer_codes_match_the_frc_table() {
+        // docs.wpilib.org, "FRC CAN Device Specifications", Manufacturer table.
+        assert_eq!(manufacturer::NI, 1);
+        assert_eq!(manufacturer::LUMINARY_MICRO, 2);
+        assert_eq!(manufacturer::DEKA, 3);
+        assert_eq!(manufacturer::CTRE, 4);
+        assert_eq!(manufacturer::REV, 5);
+        assert_eq!(manufacturer::MINDSENSORS, 7);
+        assert_eq!(manufacturer::TEAM_USE, 8);
+        assert_eq!(device_type::MISCELLANEOUS, 10);
+        assert_eq!(device_type::FIRMWARE_UPDATE, 31);
+    }
+
+    #[test]
+    fn every_field_lands_on_its_own_bits() {
+        let all = CanId::new(0x1F, 0xFF, 0x3F, 0x0F, 0x3F).unwrap().encode();
+        assert_eq!(all, 0x1FFF_FFFF);
+        assert_eq!(CanId::new(1, 0, 0, 0, 0).unwrap().encode(), 1 << 24);
+        assert_eq!(CanId::new(0, 1, 0, 0, 0).unwrap().encode(), 1 << 16);
+        assert_eq!(CanId::new(0, 0, 1, 0, 0).unwrap().encode(), 1 << 10);
+        assert_eq!(CanId::new(0, 0, 0, 1, 0).unwrap().encode(), 1 << 6);
+        assert_eq!(CanId::new(0, 0, 0, 0, 1).unwrap().encode(), 1);
+        // Bits above 28 (the kernel's EFF/RTR/ERR flags) do not leak into a field.
+        assert_eq!(CanId::decode(0xE000_0000), CanId::decode(0));
     }
 
     #[test]

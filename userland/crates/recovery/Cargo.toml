@@ -1,0 +1,16 @@
+[package]
+name = "recovery"
+description = "Catalyst Ghost, stage 4: notices a hit or the robot leaving its path, and answers in steps (follow, replan, stop) using the fused pose and vision."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ghost-replay.workspace = true
+traj-smooth.workspace = true
+traj-replan.workspace = true
+sensor-merge.workspace = true
+catalyst-nt.workspace = true
+
+[dev-dependencies]
+imu-fusion.workspace = true

@@ -13,11 +13,11 @@ RK3506G2, 3× Cortex-A7, ARMv7-A + NEON + VFPv4)。
 |------|------|-------------|
 | 向量运算 | `vec_add/sub/mul/scale/dot/norm/cross3/mean` | `vaddq/vsubq/vmulq/vmlaq/vmlsq` 4 路并行, `vextq` 叉积 |
 | FIR | `FirFilter` | 内层点积 `vld1q + vmlaq` 4 抽头乘加流水线 |
-| IIR | `BiquadFilter` / 3 通道并行 | 三轴并行 `ndsp_biquad_process3` 用 4 车道 NEON |
+| IIR | `BiquadFilter` / `BiquadCascadeFilter`（≤8 级）/ `Biquad3Filter`（三轴并行）| 三轴并行 `ndsp_biquad_process3` 用 4 车道 NEON |
 | 滑动平均 | `MovingAverageFilter` | O(1) 运行和, 本身最优 |
 | 中值 | `median3` / `median5` | `vminq/vmaxq` 4 路并行 |
 | 姿态 | 四元数 + Mahony + Madgwick | 归一化 `vrsqrte`, 叉积, 雅可比梯度并行点积 |
-| AES | AES-128 / AES-256 ECB | `AddRoundKey` 用 `veorq` 一条指令完成 16 字节 |
+| AES | AES-128 / AES-256，`encrypt_block` / `encrypt_ecb`（长度须为 16 的倍数）| `AddRoundKey` 用 `veorq` 一条指令完成 16 字节 |
 
 ## 交叉编译
 
@@ -88,6 +88,7 @@ J[2] = [   0, −4x, −4y,   0 ]
 ## AES
 
 无硬件 AES 指令, 提供纯软件 AES-128/256 ECB (FIPS-197 已知答案自检)。
+ECB 会暴露明文结构, 只作为搭 CBC/CTR 的积木; 表驱动实现不是常数时间, 不要用在对侧信道敏感的场合。
 
 ```rust
 use neon_dsp::Aes;
