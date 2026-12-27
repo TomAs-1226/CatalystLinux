@@ -87,8 +87,34 @@ README 里写了标定流程。
 
 ---
 
+## 6. Catalyst Ghost 二次开发：轨迹重建与合并计算（note，不实现）
+
+**状态**：**只有设计文档，没有代码**。完整 spec 见 `docs/轨迹重建与合并计算设计.md`。
+
+**定位修正**：FrcCatalyst 的 `GhostReplay` 目前只是"录制位姿 → 线性插值回放 → 发布
+`/Catalyst/Ghost/Pose` 给 AdvantageScope 显示"，**没有**障碍物避让、误差修正、融合重建、
+recovery。真实场上不能拿录制的轨迹直接跑（有障碍物、有打滑/漂移误差、可能被撞偏）。
+
+**要你开发的重建 pipeline（四阶段，各一个 crate + 单测）**：
+1. **`traj-smooth` 误差修正/平滑**：去噪 → 等弧长重采样 → 三次样条/贝塞尔，输出曲率连续的参考线。
+2. **多传感器合并计算**（扩展 `imu-fusion` / `flow-sensor`）：IMU + 光流 + AprilTag 做
+   EKF/VIO，输出高置信位姿——这是"合并计算"的核心。
+3. **`traj-replan` 障碍物避让**：纯追踪（Pure Pursuit）+ 动态窗口法（DWA），避障 + 贴参考线。
+4. **Recovery**：被碰撞 / off-course 时与视觉**并行修正**（AprilTag 绝对定位 + 光流把真实
+   位置拉回来，不再信漂掉的里程计），分级响应（小偏差拉回 / 大偏差重规划 / 丢定位停车）。
+
+**接口约定**：输出回写 `ghosts/<name>.rebuilt.csv`（与 FrcCatalyst 同格式）+ 发布
+`/Catalyst/Ghost/{Pose,Ref,State}` 到 NT。单位 `t` 秒、`x/y` 米、`theta` 度；`f32`、
+纯几何、零 I/O，可 `cargo test`。
+
+**边界**：不逆 Phoenix 6 协议（Pigeon 走 NT 转发）、不改 FrcCatalyst CSV/NT 契约、不本地编译。
+
+---
+
 ## 一句话总结
 
 你优先做 **1（M0 固件）** 和 **2（NT struct 发布）**，这两块是当前最大的硬缺口；
 **3 建议走路径 A**（NT 转发，不用逆 Phoenix 协议）；**4、5** 是有环境后验证+标定。
+**6（Ghost 轨迹重建）只有 note**，算法四阶段按"合并计算 → 平滑 → 避障 → recovery"
+顺序开发，各一个 crate。
 所有代码骨架和能确定的部分都已经在仓库里了。
