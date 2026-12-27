@@ -8,6 +8,7 @@
 #     and passes shellcheck when it is installed.
 #  2. catalyst-status, against a made-up /proc, /sys and `ip` output.
 #  3. catalyst-can-set refuses rates that are not numbers.
+#  4. catalyst-ghostd: off by default, and `ghostd run`'s arguments from its config.
 # (arc-run, the .arc runtime, is userland/crates/arc-runtime: `cargo test`.)
 set -eu
 
@@ -29,7 +30,7 @@ ok "every script parses"
 if command -v shellcheck >/dev/null 2>&1; then
 	# openrc-run scripts are sh with a few names defined by OpenRC.
 	if shellcheck -s sh -S error "$OV"/etc/init.d/catalyst-can "$OV"/usr/sbin/catalyst-can-set \
-		"$OV"/usr/bin/catalyst-status; then
+		"$OV"/usr/bin/catalyst-status "$OV"/etc/init.d/catalyst-ghostd; then
 		ok "shellcheck (errors) on the 1.7.0 scripts"
 	else
 		bad "shellcheck"
@@ -109,6 +110,26 @@ for args in "fast" "1000000 5M" "1 2 3"; do
 		ok "catalyst-can-set refuses '$args'"
 	fi
 done
+
+# --- 4. catalyst-ghostd builds `ghostd run` from its config, and is off without one ---
+ghost() {
+	# OpenRC's helpers, stood in for: default_start prints what would run.
+	CATALYST_GHOSTD_CONF="$1" sh -c '
+		einfo() { echo "info: $*"; }; eerror() { echo "error: $*"; }
+		default_start() { echo "run: $command $command_args"; }
+		. "$0"; start' "$OV/etc/init.d/catalyst-ghostd"
+}
+if ghost "$T/none.conf" | grep -q '^info: Catalyst Ghost is off'; then ok "ghostd off with no config"; else bad "ghostd off with no config"; fi
+if ghost "$OV/etc/catalyst/ghostd.conf.example" | grep -q '^info: Catalyst Ghost is off'; then
+	ok "ghostd off with the example as shipped"
+else
+	bad "ghostd off with the example as shipped"
+fi
+sed 's/^ENABLED=no/ENABLED=yes/' "$OV/etc/catalyst/ghostd.conf.example" >"$T/on.conf"
+want="run: /usr/bin/ghostd run --rio 10.58.5.2 --deploy /data/ghost/deploy --name auto-left --base Ghost/Rebuilt --flow /dev/spidev1.1 --flow-cpm 4000 --flow-offset 0.0,0.0 --flow-sign +1"
+if [ "$(ghost "$T/on.conf")" = "$want" ]; then ok "ghostd run's arguments"; else bad "ghostd run's arguments"; ghost "$T/on.conf"; fi
+printf 'ENABLED=yes\nRIO=10.0.0.2\n' >"$T/half.conf"
+if ghost "$T/half.conf" | grep -q '^error: .*needs RIO, DEPLOY and NAME'; then ok "ghostd refuses a half config"; else bad "ghostd refuses a half config"; fi
 
 echo
 if [ "$fail" -eq 0 ]; then echo "test-arc: all passed"; else echo "test-arc: $fail failed"; exit 1; fi

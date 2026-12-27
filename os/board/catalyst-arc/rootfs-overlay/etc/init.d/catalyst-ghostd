@@ -1,0 +1,63 @@
+#!/sbin/openrc-run
+# Catalyst Ghost on the Arc: `ghostd run`, following a rebuilt ghost live
+# and publishing /Catalyst/<base>/{Pose,Ref,State,Cmd} to the robot.
+#
+# Off by default: it needs the robot's address, a deploy directory and a
+# ghost's name, which differ per robot. It starts only when
+# /data/catalyst/ghostd.conf exists and says ENABLED=yes (a commented
+# example is /etc/catalyst/ghostd.conf.example). Restarted if it stops;
+# what it prints goes to the system log (`logread | grep ghostd`).
+
+description="Catalyst Ghost (ghostd run)"
+supervisor=supervise-daemon
+command=/usr/bin/ghostd
+pidfile=/run/catalyst-ghostd.pid
+respawn_delay=5
+respawn_max=0
+output_logger="logger -t ghostd"
+error_logger="logger -t ghostd -p user.err"
+
+CONF=${CATALYST_GHOSTD_CONF:-/data/catalyst/ghostd.conf}
+
+depend() {
+	need catalyst-early
+	after catalyst-late catalyst-net catalyst-can
+}
+
+# Sets command_args from the config. 0: run it; 1: off; 2: set up wrong.
+ghost_args() {
+	ENABLED=
+	# shellcheck disable=SC1090
+	[ -r "$CONF" ] && . "$CONF"
+	[ "$ENABLED" = yes ] || return 1
+	if [ -z "$RIO" ] || [ -z "$DEPLOY" ] || [ -z "$NAME" ]; then
+		eerror "$CONF needs RIO, DEPLOY and NAME"
+		return 2
+	fi
+	command_args="run --rio $RIO --deploy $DEPLOY --name $NAME"
+	[ -n "$BASE" ] && command_args="$command_args --base $BASE"
+	if [ -n "$FLOW" ]; then
+		command_args="$command_args --flow $FLOW"
+		[ -n "$FLOW_CPM" ] && command_args="$command_args --flow-cpm $FLOW_CPM"
+		[ -n "$FLOW_OFFSET" ] && command_args="$command_args --flow-offset $FLOW_OFFSET"
+		[ -n "$FLOW_SIGN" ] && command_args="$command_args --flow-sign $FLOW_SIGN"
+	fi
+	[ -n "$EXTRA" ] && command_args="$command_args $EXTRA"
+	return 0
+}
+
+# Off counts as started, as catalyst-ssh does when SSH is switched off, so a
+# board without Ghost set up boots clean; `restart` after editing the config.
+start() {
+	ghost_args
+	case $? in
+	1) einfo "Catalyst Ghost is off ($CONF: ENABLED=yes turns it on)"; return 0 ;;
+	2) return 1 ;;
+	esac
+	default_start
+}
+
+stop() {
+	[ -e "$pidfile" ] || return 0
+	default_stop
+}
