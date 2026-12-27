@@ -161,7 +161,8 @@ mod tests {
         f.set(REG_PRODUCT_ID, 0xFF);
         match Pmw3901::new(f) {
             Err(Error::WrongProductId { got }) => assert_eq!(got, 0xFF),
-            other => panic!("expected WrongProductId, got {other:?}"),
+            Err(other) => panic!("expected WrongProductId, got {other:?}"),
+            Ok(_) => panic!("expected WrongProductId, got a working sensor"),
         }
     }
 

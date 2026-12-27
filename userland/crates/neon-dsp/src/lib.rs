@@ -550,6 +550,76 @@ mod tests {
         assert!(approx(q[3], 0.0, 1e-4));
     }
 
+    // 积分:绕 Z 轴 1 rad/s、加速度计与重力对齐(无倾角修正),1 s 后偏航应为 1 rad。
+    #[test]
+    fn mahony_integrates_yaw_rate() {
+        let mut q = [1.0f32, 0.0, 0.0, 0.0];
+        let mut integral = [0.0f32; 3];
+        for _ in 0..100 {
+            mahony_update(&mut q, [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], 0.01, 0.5, 0.0, &mut integral);
+        }
+        let (roll, pitch, yaw) = Quaternion(q).to_euler();
+        assert!(approx(yaw, 1.0, 0.01), "yaw={yaw}");
+        assert!(approx(roll, 0.0, 1e-3) && approx(pitch, 0.0, 1e-3), "roll={roll} pitch={pitch}");
+    }
+
+    #[test]
+    fn madgwick_integrates_yaw_rate() {
+        let mut q = [1.0f32, 0.0, 0.0, 0.0];
+        for _ in 0..100 {
+            madgwick_update(&mut q, [0.0, 0.0, 1.0], [0.0, 0.0, 1.0], 0.01, 0.1);
+        }
+        let (_, _, yaw) = Quaternion(q).to_euler();
+        assert!(approx(yaw, 1.0, 0.01), "yaw={yaw}");
+    }
+
+    // 倾角收敛:真实横滚 0.3 rad 时加速度计读数为 R^T·[0,0,1] = (0, sin, cos),
+    // 从单位四元数出发,静止状态下两个滤波器都应把横滚拉到 0.3 rad。
+    #[test]
+    fn mahony_converges_to_gravity_tilt() {
+        let roll_true = 0.3f32;
+        let acc = [0.0, roll_true.sin(), roll_true.cos()];
+        let mut q = [1.0f32, 0.0, 0.0, 0.0];
+        let mut integral = [0.0f32; 3];
+        for _ in 0..2000 {
+            mahony_update(&mut q, [0.0; 3], acc, 0.01, 2.0, 0.0, &mut integral);
+        }
+        let (roll, pitch, _) = Quaternion(q).to_euler();
+        assert!(approx(roll, roll_true, 0.01), "roll={roll}");
+        assert!(approx(pitch, 0.0, 0.01), "pitch={pitch}");
+    }
+
+    #[test]
+    fn madgwick_converges_to_gravity_tilt() {
+        let roll_true = 0.3f32;
+        let acc = [0.0, roll_true.sin(), roll_true.cos()];
+        let mut q = [1.0f32, 0.0, 0.0, 0.0];
+        for _ in 0..2000 {
+            madgwick_update(&mut q, [0.0; 3], acc, 0.01, 0.1);
+        }
+        let (roll, pitch, _) = Quaternion(q).to_euler();
+        assert!(approx(roll, roll_true, 0.01), "roll={roll}");
+        assert!(approx(pitch, 0.0, 0.01), "pitch={pitch}");
+    }
+
+    #[test]
+    fn euler_round_trip() {
+        let q = Quaternion::from_euler(0.2, -0.4, 1.1);
+        let (r, p, y) = q.to_euler();
+        assert!(approx(r, 0.2, 1e-4) && approx(p, -0.4, 1e-4) && approx(y, 1.1, 1e-4), "{r} {p} {y}");
+    }
+
+    #[test]
+    fn aes_known_answer_through_rust() {
+        // FIPS-197 C.1,经 Rust 封装再测一次(检查 AesCtx 的内存布局与 C 一致)。
+        let key: [u8; 16] = core::array::from_fn(|i| i as u8);
+        let pt: [u8; 16] = core::array::from_fn(|i| (i as u8) * 0x11);
+        let ct = [0x69, 0xc4, 0xe0, 0xd8, 0x6a, 0x7b, 0x04, 0x30, 0xd8, 0xcd, 0xb7, 0x80, 0x70, 0xb4, 0xc5, 0x5a];
+        let aes = Aes::aes128(key);
+        assert_eq!(aes.encrypt_block(pt), ct);
+        assert_eq!(aes.decrypt_block(ct), pt);
+    }
+
     #[test]
     fn aes_fips197_selftest_and_roundtrip() {
         assert!(aes_selftest(), "C 侧 FIPS-197 自检失败");

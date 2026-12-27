@@ -219,13 +219,15 @@ void ndsp_aes_encrypt_block(const ndsp_aes_ctx_t *ctx, const uint8_t in[16], uin
 }
 
 void ndsp_aes_decrypt_block(const ndsp_aes_ctx_t *ctx, const uint8_t in[16], uint8_t out[16]) {
+    /* FIPS-197 5.3 的直接逆密码: 轮密钥倒序使用 (enc_rk 的第 nr 轮先用), 每轮
+     * InvShiftRows → InvSubBytes → AddRoundKey → InvMixColumns。 */
     uint8_t s[16];
     memcpy(s, in, 16);
-    const uint8_t *rk = ctx->dec_rk;
+    const uint8_t *rk = ctx->enc_rk;
     int nr = ctx->rounds;
 
-    ndsp_add_round_key(s, rk);
-    for (int round = 1; round < nr; round++) {
+    ndsp_add_round_key(s, rk + nr * 16);
+    for (int round = nr - 1; round >= 1; round--) {
         ndsp_inv_shift_rows(s);
         ndsp_sub_bytes(s, ndsp_inv_sbox);
         ndsp_add_round_key(s, rk + round * 16);
@@ -233,7 +235,7 @@ void ndsp_aes_decrypt_block(const ndsp_aes_ctx_t *ctx, const uint8_t in[16], uin
     }
     ndsp_inv_shift_rows(s);
     ndsp_sub_bytes(s, ndsp_inv_sbox);
-    ndsp_add_round_key(s, rk + nr * 16);
+    ndsp_add_round_key(s, rk);
 
     memcpy(out, s, 16);
 }

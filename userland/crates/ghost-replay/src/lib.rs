@@ -19,28 +19,31 @@
 //!
 //! * **Recording**: feed [`GhostReplay::record`] the live pose each loop; it
 //!   timestamps and buffers it. [`GhostReplay::save`] writes the buffer out.
-//! * **Replay**: [`GhostReplay::load`] reads a saved trajectory, then
-//!   [`GhostReplay::sample`] returns the pose at a given elapsed time, linearly
+//! * **Replay**: [`GhostReplay::start_replay`] reads a saved trajectory, then
+//!   [`GhostReplay::sample`] returns the pose at a given time, linearly
 //!   interpolating translation and rotation between the two nearest samples —
 //!   exactly as `GhostReplay.sampleAt` does.
+//!
+//! Times are the caller's clock in seconds (FPGA time on a robot).
 //!
 //! ```no_run
 //! use ghost_replay::{GhostReplay, Pose};
 //!
 //! let mut ghost = GhostReplay::default();
 //!
-//! // Recording: called once per robot loop.
-//! ghost.start_recording("lead-driver");
-//! for _ in 0..100 {
-//!     ghost.record(Pose { x: 1.0, y: 2.0, theta_deg: 30.0 });
+//! // Recording: called once per robot loop with the current time.
+//! ghost.start_recording(0.0);
+//! for i in 0..100 {
+//!     ghost.record(i as f64 * 0.02, Pose { x: 1.0, y: 2.0, theta_deg: 30.0 });
 //! }
-//! ghost.save("lead-driver", "ghosts")?;
+//! ghost.stop_and_save("lead-driver", "/home/lvuser/deploy")?;
 //!
-//! // Replay: interpolate at a given elapsed time.
+//! // Replay: start at time 10.0, then sample 1.25 s in.
 //! let mut replay = GhostReplay::default();
-//! replay.start_replay("lead-driver", "ghosts")?;
-//! let pose = replay.sample(1.25); // the ghost pose 1.25 s in
-//! # Ok::<(), Box<dyn std::error::Error>>(())
+//! replay.start_replay("lead-driver", "/home/lvuser/deploy", 10.0)?;
+//! let pose = replay.sample(11.25);
+//! # let _ = pose;
+//! # Ok::<(), ghost_replay::Error>(())
 //! ```
 
 #![forbid(unsafe_code)]
@@ -105,7 +108,8 @@ impl From<std::io::Error> for Error {
 
 /// Wrap an angle in degrees to (-180, 180], so interpolation across the ±180
 /// seam is always the short way around.
-fn wrap_deg(d: f64) -> f64 {
+/// Wrap an angle in degrees into (-180, 180].
+pub fn wrap_deg(d: f64) -> f64 {
     let mut d = d.rem_euclid(360.0);
     if d > 180.0 {
         d -= 360.0;
@@ -114,7 +118,8 @@ fn wrap_deg(d: f64) -> f64 {
 }
 
 /// Linear interpolation of two angles across the short arc.
-fn lerp_angle(a: f64, b: f64, alpha: f64) -> f64 {
+/// Interpolate between two headings (degrees) the short way round.
+pub fn lerp_angle(a: f64, b: f64, alpha: f64) -> f64 {
     a + wrap_deg(b - a) * alpha
 }
 
@@ -145,17 +150,7 @@ impl GhostReplay {
 
     /// Write the current buffer to disk in FrcCatalyst's CSV format.
     pub fn save(&self, name: &str, dir: &str) -> Result<(), Error> {
-        let path = file_for(dir, name);
-        fs::create_dir_all(path.parent().unwrap_or_else(|| Path::new(".")))?;
-        let mut out = String::from("# Catalyst ghost replay — t,x,y,thetaDeg\n");
-        for s in &self.buffer {
-            out.push_str(&format!(
-                "{:.6},{:.4},{:.4},{:.3}\n",
-                s.t, s.pose.x, s.pose.y, s.pose.theta_deg
-            ));
-        }
-        fs::write(&path, out)?;
-        Ok(())
+        write_file(&file_for(dir, name), &self.buffer)
     }
 
     /// Load a saved ghost and begin replay. Errors if the file is missing.
@@ -212,12 +207,34 @@ fn file_for(dir: &str, name: &str) -> PathBuf {
     Path::new(dir).join("ghosts").join(format!("{name}.csv"))
 }
 
-fn load(dir: &str, name: &str) -> Result<Vec<Sample>, Error> {
-    let path = file_for(dir, name);
-    if !path.exists() {
-        return Err(Error::NotFound(path));
+/// The CSV text FrcCatalyst's `GhostReplay` writes: a header comment, then
+/// `t,x,y,thetaDeg` with 6, 4, 4 and 3 decimals.
+pub fn to_csv(samples: &[Sample]) -> String {
+    let mut out = String::from("# Catalyst ghost replay — t,x,y,thetaDeg\n");
+    for s in samples {
+        out.push_str(&format!("{:.6},{:.4},{:.4},{:.3}\n", s.t, s.pose.x, s.pose.y, s.pose.theta_deg));
     }
-    let text = fs::read_to_string(&path)?;
+    out
+}
+
+/// Write samples to `path` in the ghost CSV format, creating its folder.
+pub fn write_file(path: &Path, samples: &[Sample]) -> Result<(), Error> {
+    fs::create_dir_all(path.parent().unwrap_or_else(|| Path::new(".")))?;
+    fs::write(path, to_csv(samples))?;
+    Ok(())
+}
+
+/// Read `ghosts/<name>.csv` under `dir`.
+pub fn load(dir: &str, name: &str) -> Result<Vec<Sample>, Error> {
+    load_file(&file_for(dir, name))
+}
+
+/// Read a ghost CSV from `path`.
+pub fn load_file(path: &Path) -> Result<Vec<Sample>, Error> {
+    if !path.exists() {
+        return Err(Error::NotFound(path.to_path_buf()));
+    }
+    let text = fs::read_to_string(path)?;
     let mut out = Vec::new();
     for line in text.lines() {
         let line = line.trim();
@@ -283,6 +300,13 @@ mod tests {
     }
 
     #[test]
+    fn csv_matches_frccatalyst_printf() {
+        // GhostReplay.java: printf(Locale.ROOT, "%.6f,%.4f,%.4f,%.3f%n", ...)
+        let s = [Sample { t: 0.02, pose: Pose { x: 1.0, y: -2.5, theta_deg: 30.0 } }];
+        assert_eq!(to_csv(&s), "# Catalyst ghost replay — t,x,y,thetaDeg\n0.020000,1.0000,-2.5000,30.000\n");
+    }
+
+    #[test]
     fn angle_wraps_short_way() {
         // 170° to -170° should interpolate through 180°, not through 0°.
         assert!((wrap_deg(175.0) - 175.0).abs() < 1e-9);
@@ -296,8 +320,10 @@ mod tests {
         g.start_recording(0.0);
         g.record(0.0, Pose { x: 0.0, y: 0.0, theta_deg: 0.0 });
         g.record(1.0, Pose { x: 10.0, y: 0.0, theta_deg: 0.0 });
+        let dir = std::env::temp_dir();
+        g.save("clamp", dir.to_str().unwrap()).unwrap();
         let mut r = GhostReplay::default();
-        r.start_replay("x", &std::env::temp_dir().to_str().unwrap().to_string(), 0.0).unwrap();
+        r.start_replay("clamp", dir.to_str().unwrap(), 0.0).unwrap();
         let p = r.sample(99.0);
         assert!((p.x - 10.0).abs() < 1e-9);
     }
