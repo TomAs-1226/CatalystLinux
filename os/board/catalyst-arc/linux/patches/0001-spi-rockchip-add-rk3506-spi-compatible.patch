@@ -1,34 +1,30 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Catalyst Arc <arc@catalyst>
 Date: Sun, 27 Dec 2026 20:30:00 +0800
-Subject: [PATCH] spi: rockchip: add rockchip,rk3506-spi to the match table
+Subject: [PATCH] spi: rockchip: name rk3506-spi, and fail runtime resume when
+ spiclk does
 
-The RK3506 SPI controller is a VER2 IP (the same generation as the
-RV1106/RV1126/px30 controllers), but its compatible string was missing
-from rockchip_spi_dt_match[]. The board's device tree declares
-`compatible = "rockchip,rk3506-spi", "rockchip,rk3066-spi"`, so the
-driver fell back to the 2012 rk3066 (VER1) binding. Without the correct
-binding the controller reads its VERSION register wrongly and every SPI
-transfer returns 0x00, which is why the LSM6DS3TR-C IMU's who-am-i read
-0x00 and the sensor never probed.
+rockchip_spi_runtime_resume() disabled apb_pclk when spiclk failed to
+enable but still returned 0, so the controller was used with its clock
+off. Return the error.
 
-Add the rk3506 entry (no quirk, matching rv1106/rv1126) so the driver
-binds to the VER2 IP path and reads the VERSION register through its own
-generation's layout.
+Also list "rockchip,rk3506-spi" in the match table. This changes nothing
+at run time: rk3502.dtsi's SPI nodes also carry "rockchip,rk3066-spi",
+which matched already, and the driver tells the controller generations
+apart by its VERSION register (read at probe), not by compatible. It only
+makes the RK3506 name match on its own.
 
-While here, fix rockchip_spi_runtime_resume(): it disabled apb_pclk when
-spiclk failed to enable but still returned 0, swallowing the error.
+(Regenerated for Catalyst Linux 1.7.0 against armbian/linux-rockchip
+05cf3e64: the first version had an all-zero "index" line, which made
+patch(1) take it for a new file and Buildroot stop at linux-patch.)
 
 Signed-off-by: Catalyst Arc <arc@catalyst>
 ---
  drivers/spi/spi-rockchip.c | 5 ++++-
  1 file changed, 4 insertions(+), 1 deletion(-)
 
-diff --git a/drivers/spi/spi-rockchip.c b/drivers/spi/spi-rockchip.c
-index 000000000000..000000000000 100644
 --- a/drivers/spi/spi-rockchip.c
 +++ b/drivers/spi/spi-rockchip.c
-@@ -1320,8 +1320,10 @@ static int rockchip_spi_runtime_resume(struct device *dev)
+@@ -1319,8 +1319,10 @@
  		return ret;
  
  	ret = clk_prepare_enable(rs->spiclk);
@@ -40,7 +36,7 @@ index 000000000000..000000000000 100644
  
  	if (rs->retry_poll)
  		rs->retry_poll_active = false;
-@@ -1390,6 +1392,7 @@ static const struct of_device_id rockchip_spi_dt_match[] = {
+@@ -1389,6 +1391,7 @@
  	{ .compatible = "rockchip,rk3328-spi", },
  	{ .compatible = "rockchip,rk3368-spi", },
  	{ .compatible = "rockchip,rk3399-spi", },
