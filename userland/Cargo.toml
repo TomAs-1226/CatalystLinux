@@ -26,6 +26,7 @@ members = [
     # follow — fuse the sensors, smooth the path, avoid obstacles, recover.
     "crates/sensor-merge",
     "crates/traj-smooth",
+    "crates/traj-replan",
 ]
 
 [workspace.package]
@@ -54,6 +55,7 @@ neon-dsp = { path = "crates/neon-dsp" }
 catalyst-arc-runtime = { path = "crates/arc-runtime" }
 sensor-merge = { path = "crates/sensor-merge" }
 traj-smooth = { path = "crates/traj-smooth" }
+traj-replan = { path = "crates/traj-replan" }
 
 # The device build: small, fast, no unwinding tables.
 [profile.release]

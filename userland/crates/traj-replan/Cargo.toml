@@ -1,0 +1,10 @@
+[package]
+name = "traj-replan"
+description = "Catalyst Ghost, stage 3: follows a reference path around obstacles with pure pursuit and a dynamic window, giving a drivable trajectory with speeds."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+ghost-replay.workspace = true
+traj-smooth.workspace = true
