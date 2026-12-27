@@ -1,0 +1,39 @@
+# Catalyst Ghost (ghostd run) on the Arc: what catalyst-ghostd starts.
+#
+# The service is off until this is copied to /data/catalyst/ghostd.conf (the
+# root filesystem is read-only; /data is kept) and ENABLED is yes:
+#
+#   cp /etc/catalyst/ghostd.conf.example /data/catalyst/ghostd.conf
+#   vi /data/catalyst/ghostd.conf
+#   rc-service catalyst-ghostd restart
+#
+# It is read by /bin/sh: NAME=value, no spaces round the =.
+
+# yes to start ghostd at boot (and on restart); anything else leaves it off.
+ENABLED=no
+
+# The robot's address: the roboRIO or Systemcore, 10.TE.AM.2.
+RIO=10.58.5.2
+
+# The directory that holds ghosts/<name>.csv and ghosts/<name>.rebuilt.csv:
+# a copy of the robot's deploy directory on the Arc. Make the .rebuilt.csv
+# first with `ghostd rebuild <deploy> <name>`.
+DEPLOY=/data/ghost/deploy
+
+# The ghost to follow (without .csv).
+NAME=auto-left
+
+# Topic base under /Catalyst. FrcCatalyst's own GhostReplay publishes
+# Ghost/Pose, so beside it use Ghost/Rebuilt.
+BASE=Ghost/Rebuilt
+
+# The PMW3901 on the FLOW header is /dev/spidev1.1 on the Arc. Leave FLOW
+# empty to run on the robot's heading and vision alone.
+FLOW=/dev/spidev1.1
+# Calibrate these on the robot (see userland/crates/flow-sensor):
+FLOW_CPM=4000
+FLOW_OFFSET=0.0,0.0
+FLOW_SIGN=+1
+
+# Anything else for `ghostd run`, e.g. --hz 50 or --vision-topic <topic>.
+EXTRA=

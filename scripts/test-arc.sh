@@ -1,0 +1,135 @@
+#!/bin/sh
+# The Catalyst Arc's own tests that need no board and no Buildroot: any Linux
+# machine with a C compiler and a POSIX sh (the t5810 runs them in seconds).
+#
+#   sh scripts/test-arc.sh
+#
+#  1. Every shell script the Arc's root filesystem carries parses (sh -n),
+#     and passes shellcheck when it is installed.
+#  2. catalyst-status, against a made-up /proc, /sys and `ip` output.
+#  3. catalyst-can-set refuses rates that are not numbers.
+#  4. catalyst-ghostd: off by default, and `ghostd run`'s arguments from its config.
+# (arc-run, the .arc runtime, is userland/crates/arc-runtime: `cargo test`.)
+set -eu
+
+HERE="$(cd "$(dirname "$0")/.." && pwd)"
+OV="$HERE/os/board/catalyst-arc/rootfs-overlay"
+T="$(mktemp -d)"
+trap 'rm -rf "$T"' EXIT
+fail=0
+ok() { echo "ok   $*"; }
+bad() { echo "FAIL $*"; fail=$((fail + 1)); }
+
+# --- 1. the scripts parse ---
+for f in "$OV"/etc/init.d/* "$OV"/usr/sbin/* "$OV"/usr/bin/* \
+	"$HERE"/os/board/catalyst-arc/post-build.sh; do
+	head -n 1 "$f" | grep -q '^#!.*sh' || continue
+	if sh -n "$f" 2>"$T/err"; then :; else bad "sh -n $f"; cat "$T/err"; fi
+done
+ok "every script parses"
+if command -v shellcheck >/dev/null 2>&1; then
+	# openrc-run scripts are sh with a few names defined by OpenRC.
+	if shellcheck -s sh -S error "$OV"/etc/init.d/catalyst-can "$OV"/usr/sbin/catalyst-can-set \
+		"$OV"/usr/bin/catalyst-status "$OV"/etc/init.d/catalyst-ghostd; then
+		ok "shellcheck (errors) on the 1.7.0 scripts"
+	else
+		bad "shellcheck"
+	fi
+fi
+
+# --- 2. catalyst-status on a made-up board ---
+R="$T/root"
+mkdir -p "$R/etc/catalyst" "$R/proc" "$R/sys/class/thermal/thermal_zone0" \
+	"$R/sys/class/net/eth0" "$R/sys/class/net/can0" "$R/sys/rk_amp" "$R/ip" \
+	"$R/sys/bus/iio/devices/iio:device0" "$R/sys/bus/iio/devices/iio:device1" \
+	"$R/sys/bus/iio/devices/iio:device2" "$R/dev"
+printf 'version=1.7.0-arc\nbuild=1\n' >"$R/etc/catalyst/version"
+echo "1234.56 2000.00" >"$R/proc/uptime"
+echo "0.15 0.10 0.05 1/80 321" >"$R/proc/loadavg"
+echo 48250 >"$R/sys/class/thermal/thermal_zone0/temp"
+printf 'MemTotal:         124000 kB\nMemFree:  10000 kB\nMemAvailable:      81920 kB\n' >"$R/proc/meminfo"
+echo "120 MB free of 3500 MB" >"$R/data-df"
+echo up >"$R/sys/class/net/eth0/operstate"
+echo "2: eth0    inet 10.58.5.78/8 brd 10.255.255.255 scope global eth0" >"$R/ip/-4_-o_addr_show_eth0"
+echo up >"$R/sys/class/net/can0/operstate"
+printf '%s\n' \
+	'3: can0: <NOARP,UP,LOWER_UP,ECHO> mtu 16 qdisc pfifo_fast state UP mode DEFAULT group default qlen 256' \
+	'    link/can  promiscuity 0 minmtu 0 maxmtu 0 ' \
+	'    can state ERROR-ACTIVE (berr-counter tx 0 rx 0) restart-ms 100 ' \
+	'	  bitrate 1000000 sample-point 0.750 ' \
+	'	  tq 25 prop-seg 14 phase-seg1 15 phase-seg2 10 sjw 1' \
+	'	  re-started bus-errors arbit-lost error-warn error-pass bus-off' \
+	'	  2          5          0          1          0          2         ' \
+	>"$R/ip/-details_-statistics_link_show_can0"
+echo lsm6ds3tr-c_accel >"$R/sys/bus/iio/devices/iio:device0/name"
+echo lsm6ds3tr-c_gyro >"$R/sys/bus/iio/devices/iio:device1/name"
+echo ff4e8000.adc >"$R/sys/bus/iio/devices/iio:device2/name"
+touch "$R/sys/rk_amp/boot_cpu" "$R/dev/rpmsg_ctrl0"
+
+cat >"$T/want" <<'EOF'
+version: 1.7.0-arc
+uptime: 1234s
+load: 0.15 0.10 0.05
+temp: 48.2 C
+memory: 80 MB free of 121 MB
+data: 120 MB free of 3500 MB
+eth0: up 10.58.5.78/8
+usb0: none
+can: ERROR-ACTIVE 1000000, 2 restarts, 5 bus errors
+imu: lsm6ds3tr-c_accel lsm6ds3tr-c_gyro
+m0: amp driver yes, 1 rpmsg devices
+ssh: on
+EOF
+CATALYST_STATUS_ROOT="$R" sh "$OV/usr/bin/catalyst-status" >"$T/got" 2>"$T/err" || true
+if cmp -s "$T/want" "$T/got"; then ok "catalyst-status"; else bad "catalyst-status"; diff "$T/want" "$T/got" || true; cat "$T/err"; fi
+if [ "$(CATALYST_STATUS_ROOT="$R" sh "$OV/usr/bin/catalyst-status" temp)" = "48.2 C" ]; then
+	ok "catalyst-status temp"
+else
+	bad "catalyst-status temp"
+fi
+if CATALYST_STATUS_ROOT="$R" sh "$OV/usr/bin/catalyst-status" nonsense >/dev/null 2>&1; then
+	bad "catalyst-status nonsense should fail"
+else
+	ok "catalyst-status refuses an unknown name"
+fi
+# A bare board: nothing there, and nothing breaks.
+mkdir -p "$T/empty"
+if CATALYST_STATUS_ROOT="$T/empty" sh "$OV/usr/bin/catalyst-status" >"$T/got" 2>"$T/err" &&
+	grep -qx 'can: none' "$T/got" && grep -qx 'imu: none' "$T/got" && [ ! -s "$T/err" ]; then
+	ok "catalyst-status on a bare board"
+else
+	bad "catalyst-status on a bare board"; cat "$T/got" "$T/err"
+fi
+
+# --- 3. catalyst-can-set refuses nonsense before touching anything ---
+for args in "fast" "1000000 5M" "1 2 3"; do
+	# shellcheck disable=SC2086
+	if sh "$OV/usr/sbin/catalyst-can-set" $args >/dev/null 2>&1; then
+		bad "catalyst-can-set $args should fail"
+	else
+		ok "catalyst-can-set refuses '$args'"
+	fi
+done
+
+# --- 4. catalyst-ghostd builds `ghostd run` from its config, and is off without one ---
+ghost() {
+	# OpenRC's helpers, stood in for: default_start prints what would run.
+	CATALYST_GHOSTD_CONF="$1" sh -c '
+		einfo() { echo "info: $*"; }; eerror() { echo "error: $*"; }
+		default_start() { echo "run: $command $command_args"; }
+		. "$0"; start' "$OV/etc/init.d/catalyst-ghostd"
+}
+if ghost "$T/none.conf" | grep -q '^info: Catalyst Ghost is off'; then ok "ghostd off with no config"; else bad "ghostd off with no config"; fi
+if ghost "$OV/etc/catalyst/ghostd.conf.example" | grep -q '^info: Catalyst Ghost is off'; then
+	ok "ghostd off with the example as shipped"
+else
+	bad "ghostd off with the example as shipped"
+fi
+sed 's/^ENABLED=no/ENABLED=yes/' "$OV/etc/catalyst/ghostd.conf.example" >"$T/on.conf"
+want="run: /usr/bin/ghostd run --rio 10.58.5.2 --deploy /data/ghost/deploy --name auto-left --base Ghost/Rebuilt --flow /dev/spidev1.1 --flow-cpm 4000 --flow-offset 0.0,0.0 --flow-sign +1"
+if [ "$(ghost "$T/on.conf")" = "$want" ]; then ok "ghostd run's arguments"; else bad "ghostd run's arguments"; ghost "$T/on.conf"; fi
+printf 'ENABLED=yes\nRIO=10.0.0.2\n' >"$T/half.conf"
+if ghost "$T/half.conf" | grep -q '^error: .*needs RIO, DEPLOY and NAME'; then ok "ghostd refuses a half config"; else bad "ghostd refuses a half config"; fi
+
+echo
+if [ "$fail" -eq 0 ]; then echo "test-arc: all passed"; else echo "test-arc: $fail failed"; exit 1; fi

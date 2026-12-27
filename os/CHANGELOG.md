@@ -10,6 +10,22 @@ A section starts `## <version>`, optionally `· <date>`. `### ` groups its
 lines; each line is a `- ` bullet, short and in plain words. Anything before
 the first section (this introduction) is not shown.
 
+## 1.7.0
+
+The Catalyst Arc ready for the robot: CAN up from power on, Catalyst Ghost and robot programs on the card, and its health on one screen.
+
+### Catalyst Arc
+- CAN is up from boot at 1 Mbit/s, the FRC bus's speed, and recovers by itself after a bus-off. `catalyst-can-set` changes the rate, turns on CAN FD or switches it off.
+- `catalyst-status` shows the board's health on one screen: version, temperature, memory, network, the CAN bus and its errors, the IMU and the M0. `catalyst-status can` gives one line, for the robot's code to read over SSH.
+- `arc-run`, the runtime for .arc robot programs, is on the card with an example: `arc-run /usr/share/catalyst-arc/examples/imu_broadcast.arc`. For now it checks a program and runs it on its simulator; driving the board's CAN and lines comes next.
+- Catalyst Ghost is on the card: `ghostd rebuild` turns a drive FrcCatalyst recorded into a path the robot can follow, and `ghostd run` follows it live, publishing the pose, the path and its state to the robot. The service is off until `/data/catalyst/ghostd.conf` turns it on with the robot's address and the ghost's name; copy the example from `/etc/catalyst/ghostd.conf.example`.
+- The hardware crypto engine now has its driver (it was set for another chip's), and programs can use it.
+
+### Fixed
+- The image builds again: the SPI kernel patch could not be applied.
+- USB Ethernet adapters on the USB-A port work: their drivers were left out of the kernel.
+- The older C `arc` command is gone; it did not compile, and its loops, conditions and CAN ids did not work.
+
 ## 1.6.1
 
 A safer bridge to the robot.

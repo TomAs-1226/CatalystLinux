@@ -94,8 +94,12 @@ BR2_PACKAGE_I2C_TOOLS=y
 # resize2fs, to grow /data over the whole card on first boot.
 BR2_PACKAGE_E2FSPROGS=y
 BR2_PACKAGE_E2FSPROGS_RESIZE2FS=y
-# The .arc program-package runtime (the `arc` command).
-BR2_PACKAGE_CATALYST_ARC_RUNTIME=y
+# The .arc robot-program runtime: arc-run, the Rust one from
+# userland/crates/arc-runtime (cargo needs the Rust toolchain on the host).
+BR2_PACKAGE_HOST_RUSTC=y
+BR2_PACKAGE_CATALYST_ARC_RUN=y
+# Catalyst Ghost (ghostd): off until /data/catalyst/ghostd.conf turns it on.
+BR2_PACKAGE_CATALYST_GHOSTD=y
 
 # --- the card ---
 BR2_TARGET_ROOTFS_EXT2=y

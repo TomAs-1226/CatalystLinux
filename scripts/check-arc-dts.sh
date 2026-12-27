@@ -44,7 +44,7 @@ if [ $status -ne 0 ]; then
 fi
 
 # The nodes the Arc's tree adds or changes, as dtc names them in a warning.
-ARC_NODES='(^|[ /(])(leds|led-status|memory@100000|regulator-5v0-sys|regulator-3v3|regulator-1v8|chosen|aliases|cpu0-opp-table|reserved-memory|serial@ff0a0000|mmc@ff480000|ethernet@ff4d0000|ethernet-phy@0|can@ff320000|spi@ff130000|imu@0|flow@1|i2c@ff040000|usb2-phy@ff2b0000|otg-port|host-port|usb@ff740000|usb@ff780000|adc@ff4e8000|tsadc@ff650000|gpio@ff940000|gpio@ff870000|gpio@ff1c0000|catalyst-arc|sensor-port-pins|flow-int-pin|sd-det-pin|imu-int-pin|status-led-pin)([:/ )]|$)'
+ARC_NODES='(^|[ /(])(leds|led-status|memory@100000|regulator-5v0-sys|regulator-3v3|regulator-1v8|chosen|aliases|cpu0-opp-table|reserved-memory|serial@ff0a0000|mmc@ff480000|ethernet@ff4d0000|ethernet-phy@0|can@ff320000|spi@ff130000|imu@0|flow@1|i2c@ff040000|usb2-phy@ff2b0000|otg-port|host-port|usb@ff740000|usb@ff780000|adc@ff4e8000|tsadc@ff650000|gpio@ff940000|gpio@ff870000|gpio@ff1c0000|catalyst-arc|sensor-port-pins|flow-int-pin|sd-det-pin|imu-int-pin|status-led-pin|rockchip-amp|rpmsg@7c00000|rpmsg-dma@7c20000|mcu@fff80000|mailbox@ff290000|mailbox@ff293000|crypto@ff700000|rng@ff710000)([:/ )]|$)'
 
 total=$(grep -c 'Warning' "$TMP/warnings.txt" || true)
 grep 'Warning' "$TMP/warnings.txt" | grep -E "$ARC_NODES" >"$TMP/arc.txt" || true

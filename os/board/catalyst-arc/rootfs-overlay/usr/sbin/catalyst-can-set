@@ -1,0 +1,50 @@
+#!/bin/sh
+# catalyst-can-set <bitrate> [<data bitrate>] | default | off | status
+#
+#   catalyst-can-set 1000000           classic CAN at 1 Mbit/s (the default: FRC)
+#   catalyst-can-set 1000000 5000000   CAN FD, data phase at 5 Mbit/s
+#   catalyst-can-set default           forget the choice: 1 Mbit/s classic
+#   catalyst-can-set off               leave can0 down
+#   catalyst-can-set status            what is set, and can0's state and errors
+#
+# The choice is kept in /data/catalyst/can and applied now (catalyst-can).
+CONF=/data/catalyst/can
+
+apply() {
+	rc-service catalyst-can restart
+}
+
+case "$1" in
+status)
+	if [ -s "$CONF" ]; then echo "set: $(cat "$CONF")"; else echo "set: default (1000000)"; fi
+	ip -details -statistics link show can0 2>/dev/null || echo "can0: not there"
+	;;
+default)
+	rm -f "$CONF"
+	apply
+	;;
+off)
+	mkdir -p /data/catalyst
+	echo off >"$CONF"
+	apply
+	;;
+'' | -h | --help)
+	sed -n '2,10s/^# \{0,1\}//p' "$0"
+	[ -n "$1" ]
+	;;
+*)
+	case "$1$2" in
+	*[!0-9]*)
+		echo "catalyst-can-set: rates are numbers in bit/s, e.g. 1000000" >&2
+		exit 2
+		;;
+	esac
+	if [ $# -gt 2 ]; then
+		echo "catalyst-can-set: at most a bitrate and a data bitrate" >&2
+		exit 2
+	fi
+	mkdir -p /data/catalyst
+	echo "$*" >"$CONF"
+	apply
+	;;
+esac

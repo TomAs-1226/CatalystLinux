@@ -3,7 +3,8 @@
 # Linux machine with Buildroot's usual host tools (gcc, make, wget, rsync,
 # cpio, bc, file, unzip, perl, python3). Everything else is fetched at a
 # pinned version and checked: Buildroot 2026.08.1, the Rockchip blobs, the
-# kernel and U-Boot sources (by Buildroot).
+# kernel and U-Boot sources and the Rust toolchain (by Buildroot), and the
+# crates arc-run needs (by cargo, at the versions userland/Cargo.lock pins).
 #
 #   scripts/build-arc-image.sh [buildroot targets...]
 #
@@ -63,6 +64,10 @@ echo "rockchip-linux/rkbin $RKBIN_COMMIT" >"$RKBIN/SOURCE"
 # --- the external tree, copied so a checkout on any filesystem works ---
 rm -rf "$BUILD/os"
 cp -r "$HERE/os" "$BUILD/os"
+# ...and userland/, beside it: arc-run (package catalyst-arc-run) is built
+# from its Rust workspace. Never its target/ (gigabytes of host builds).
+rm -rf "$BUILD/userland"
+rsync -a --exclude target --exclude .git "$HERE/userland/" "$BUILD/userland/"
 chmod +x "$BUILD/os/board/catalyst-arc/"*.sh
 
 BR=(make -C "$BUILD/buildroot-$BUILDROOT_VERSION" O="$OUTPUT" BR2_EXTERNAL="$BUILD/os")
@@ -78,6 +83,8 @@ DTC="$OUTPUT/host/bin/dtc" bash "$HERE/scripts/check-arc-dts.sh" "$KSRC"
 
 # Again with the kernel's own dtc, the one that made the .dtb on the card.
 bash "$HERE/scripts/check-arc-dts.sh" "$KSRC" | tee "$BUILD/out/dts-check.txt"
+# And whether every line of linux.fragment made it into the kernel's .config.
+sh "$HERE/scripts/check-arc-kconfig.sh" "$KSRC/.config" | tee "$BUILD/out/kconfig-check.txt"
 
 img="$(ls "$OUTPUT/images"/catalyst-linux-*.img | head -n 1)"
 cp -f "$img" "$BUILD/out/"

@@ -1,0 +1,13 @@
+config BR2_PACKAGE_CATALYST_GHOSTD
+	bool "catalyst-ghostd"
+	depends on BR2_PACKAGE_HOST_RUSTC_TARGET_ARCH_SUPPORTS
+	select BR2_PACKAGE_HOST_RUSTC
+	help
+	  ghostd, Catalyst Ghost on the Arc (userland/apps/ghostd):
+	  rebuilds a drive FrcCatalyst recorded into a path the robot can
+	  follow, and follows it live, publishing the fused pose, the path
+	  and its state to NetworkTables. Cross-built with cargo.
+
+	  The service catalyst-ghostd runs `ghostd run` only once
+	  /data/catalyst/ghostd.conf says so (see
+	  /etc/catalyst/ghostd.conf.example).
