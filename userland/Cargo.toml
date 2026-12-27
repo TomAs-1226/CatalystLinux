@@ -27,6 +27,7 @@ members = [
     "crates/sensor-merge",
     "crates/traj-smooth",
     "crates/traj-replan",
+    "crates/recovery",
 ]
 
 [workspace.package]
@@ -56,6 +57,7 @@ catalyst-arc-runtime = { path = "crates/arc-runtime" }
 sensor-merge = { path = "crates/sensor-merge" }
 traj-smooth = { path = "crates/traj-smooth" }
 traj-replan = { path = "crates/traj-replan" }
+recovery = { path = "crates/recovery" }
 
 # The device build: small, fast, no unwinding tables.
 [profile.release]
