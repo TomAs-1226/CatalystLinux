@@ -78,6 +78,8 @@ DTC="$OUTPUT/host/bin/dtc" bash "$HERE/scripts/check-arc-dts.sh" "$KSRC"
 
 # Again with the kernel's own dtc, the one that made the .dtb on the card.
 bash "$HERE/scripts/check-arc-dts.sh" "$KSRC" | tee "$BUILD/out/dts-check.txt"
+# And whether every line of linux.fragment made it into the kernel's .config.
+sh "$HERE/scripts/check-arc-kconfig.sh" "$KSRC/.config" | tee "$BUILD/out/kconfig-check.txt"
 
 img="$(ls "$OUTPUT/images"/catalyst-linux-*.img | head -n 1)"
 cp -f "$img" "$BUILD/out/"
