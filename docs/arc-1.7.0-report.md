@@ -13,13 +13,14 @@ Rust 版 .arc 格式）**，C 运行时整体移除（`2ea7603`），镜像改�
 1.7.0 另外加了：Catalyst Ghost 的 `ghostd`（服务默认关闭）、CAN 开机即用、`catalyst-status`、构建时检查内核配置是否生效
 （它当场查出 USB 网卡驱动从 `d93fa79` 起就没进内核）、`scripts/test-arc.sh`。
 
-**镜像（最终版，2026-12-27 合并进 `arc` 后重编）**：`catalyst-linux-1.7.0-arc.img`，687,865,856 字节（656 MiB，稀疏），
-sha256 `fe3951597f2077b2145188dd511277977013545002c9c9dfbd0bcf53e576d891`；
-xz 压缩版 `catalyst-linux-1.7.0-arc.img.xz` 8,280,204 字节。源码就是 `arc` 分支合并 1.7.0 之后的 `31a42be`
-（含 CAN 嗅探、未知 hardware 报错、`Cargo.lock` 补全后的 `--locked` 构建；`ghostd`、`arc-run` 两个包 dirclean 后重新编译）。
+**镜像（最终版，2026-12-27 加 Ghost Health 后重编）**：`catalyst-linux-1.7.0-arc.img`，687,865,856 字节（656 MiB，稀疏），
+sha256 `44fb43286746f3a1489c90b213900ac0abe77813cad19936881f5367ff65bfef`；
+xz 压缩版 `catalyst-linux-1.7.0-arc.img.xz` 8,280,192 字节，sha256 `1a6f2e1c4de0e537243f8da44a011e3d0c3aef7a09089b742dc3e9c194871a54`。
+源码是 `arc` 分支的 `c825bce`（含 `ghostd` 的 `Health` 心跳和只发位姿模式、CAN 嗅探、未知 hardware 报错、`--locked` 构建；
+`ghostd`、`arc-run` 两个包 dirclean 后重新编译，已用 `strings` 确认新 `ghostd` 在镜像里）。
 在 t5810：`/data/catalyst-arc-1.7.0/`（`.img`、`.img.xz` 及各自 `.sha256`、`dts-check.txt`、`kconfig-check.txt`）。
 本机副本：`~/dev/_worktrees/CatalystLinux-arc/out/`（被 .gitignore 忽略，不在 git 里）。**没有上板启动过。**
-（第一次编出的 sha256 `063aa972…` 那版已被取代。）
+（之前的 `063aa972…` 和 `fe395159…` 两版已被取代。）
 
 ## 1. 审查了什么
 
