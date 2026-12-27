@@ -15,7 +15,7 @@ CATALYST_GHOSTD_DEPENDENCIES = host-rustc
 
 define CATALYST_GHOSTD_BUILD_CMDS
 	cd $(@D) && $(TARGET_MAKE_ENV) $(TARGET_CONFIGURE_OPTS) $(PKG_CARGO_ENV) \
-		cargo build --release -p catalyst-ghostd --bin ghostd
+		cargo build --locked --release -p catalyst-ghostd --bin ghostd
 endef
 
 define CATALYST_GHOSTD_INSTALL_TARGET_CMDS

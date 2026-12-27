@@ -51,6 +51,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "arc-can"
+version = "0.1.0"
+
+[[package]]
 name = "argon2"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -312,6 +316,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "catalyst-arc-runtime"
+version = "0.1.0"
+dependencies = [
+ "catalyst-appkg",
+]
+
+[[package]]
 name = "catalyst-battleship"
 version = "1.0.0"
 dependencies = [
@@ -386,6 +397,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "catalyst-ghostd"
+version = "0.1.0"
+dependencies = [
+ "catalyst-nt",
+ "flow-sensor",
+ "ghost-replay",
+ "imu-fusion",
+ "nt4",
+ "recovery",
+ "sensor-merge",
+ "traj-replan",
+ "traj-smooth",
+]
+
+[[package]]
 name = "catalyst-hello"
 version = "1.0.0"
 dependencies = [
@@ -402,6 +428,15 @@ dependencies = [
  "libc",
  "minifb",
  "png",
+]
+
+[[package]]
+name = "catalyst-nt"
+version = "0.1.0"
+dependencies = [
+ "rmpv",
+ "serde_json",
+ "tungstenite",
 ]
 
 [[package]]
@@ -1039,6 +1074,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "flow-sensor"
+version = "0.1.0"
+dependencies = [
+ "libc",
+]
+
+[[package]]
 name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1309,6 +1351,10 @@ dependencies = [
  "r-efi",
  "rand_core 0.10.1",
 ]
+
+[[package]]
+name = "ghost-replay"
+version = "0.1.0"
 
 [[package]]
 name = "gio"
@@ -1656,6 +1702,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "imu-fusion"
+version = "0.1.0"
+
+[[package]]
 name = "indexmap"
 version = "2.14.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1939,6 +1989,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ee6cda3051665f1fb8d9e08fc35c96d5a244fb1be711a03b71118828afc9a873"
 dependencies = [
  "jni-sys 0.3.1",
+]
+
+[[package]]
+name = "neon-dsp"
+version = "0.1.0"
+dependencies = [
+ "cc",
 ]
 
 [[package]]
@@ -2568,6 +2625,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "recovery"
+version = "0.1.0"
+dependencies = [
+ "catalyst-nt",
+ "ghost-replay",
+ "imu-fusion",
+ "sensor-merge",
+ "traj-replan",
+ "traj-smooth",
+]
+
+[[package]]
 name = "redox_syscall"
 version = "0.5.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2761,6 +2830,14 @@ name = "semver"
 version = "1.0.28"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
+
+[[package]]
+name = "sensor-merge"
+version = "0.1.0"
+dependencies = [
+ "ghost-replay",
+ "imu-fusion",
+]
 
 [[package]]
 name = "serde"
@@ -3448,6 +3525,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e6769c452d71ba30696c6b37770c439a9cc9110f47f7d5cdbeda79840ef5ea31"
 dependencies = [
  "winnow 1.0.5",
+]
+
+[[package]]
+name = "traj-replan"
+version = "0.1.0"
+dependencies = [
+ "ghost-replay",
+ "traj-smooth",
+]
+
+[[package]]
+name = "traj-smooth"
+version = "0.1.0"
+dependencies = [
+ "ghost-replay",
 ]
 
 [[package]]

@@ -24,7 +24,7 @@ CATALYST_ARC_RUN_RUST_DIR = $(@D)/target/$(RUSTC_TARGET_NAME)/release
 
 define CATALYST_ARC_RUN_BUILD_CMDS
 	cd $(@D) && $(TARGET_MAKE_ENV) $(TARGET_CONFIGURE_OPTS) $(PKG_CARGO_ENV) \
-		cargo build --release -p catalyst-arc-runtime --bin arc-run
+		cargo build --locked --release -p catalyst-arc-runtime --bin arc-run
 endef
 
 # The crate's example program goes with it, to try on a fresh card:
