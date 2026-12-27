@@ -1,0 +1,134 @@
+#!/bin/sh
+# catalyst-status: the Arc's health on one screen, as "name: value" lines a
+# person reads and a program (the robot's code, over SSH) can split on ": ".
+#
+#   catalyst-status          everything
+#   catalyst-status <name>   one line's value only, e.g. `catalyst-status can`
+#
+# Nothing here changes anything; a part that is not there reads "none".
+# CATALYST_STATUS_ROOT moves every path it reads, for testing.
+R="${CATALYST_STATUS_ROOT:-}"
+
+first() { [ -r "$R$1" ] && head -n 1 "$R$1" 2>/dev/null; }
+
+# `ip`, or under CATALYST_STATUS_ROOT the saved output of the same command.
+run_ip() {
+	if [ -n "$R" ]; then
+		f="$R/ip/$(echo "$*" | tr ' /' '__')"
+		[ -r "$f" ] && cat "$f"
+	else
+		ip "$@" 2>/dev/null
+	fi
+}
+
+version() { sed -n 's/^version=//p' "$R/etc/catalyst/version" 2>/dev/null; }
+
+uptime_s() {
+	u=$(first /proc/uptime)
+	[ -n "$u" ] && echo "${u%%.*}s" || echo none
+}
+
+load() { l=$(first /proc/loadavg); [ -n "$l" ] && echo "${l% * *}" || echo none; }
+
+temp() {
+	t=$(first /sys/class/thermal/thermal_zone0/temp)
+	case "$t" in
+	'' | *[!0-9-]*) echo none ;;
+	*) echo "$((t / 1000)).$(((t % 1000) / 100)) C" ;;
+	esac
+}
+
+memory() {
+	awk '/^MemTotal:/ { t = $2 } /^MemAvailable:/ { a = $2 }
+		END { if (t) printf "%d MB free of %d MB\n", a / 1024, t / 1024; else print "none" }' \
+		"$R/proc/meminfo" 2>/dev/null || echo none
+}
+
+data() {
+	if [ -n "$R" ] || ! grep -q ' /data ' /proc/mounts 2>/dev/null; then
+		[ -n "$R" ] && [ -r "$R/data-df" ] && cat "$R/data-df" || echo "not mounted"
+		return
+	fi
+	df -m /data | awk 'NR == 2 { printf "%d MB free of %d MB\n", $4, $2 }'
+}
+
+# A network interface: up/down, and its IPv4 address.
+iface() {
+	[ -e "$R/sys/class/net/$1" ] || { echo none; return; }
+	state=$(first "/sys/class/net/$1/operstate")
+	addr=$(run_ip -4 -o addr show "$1" | awk '{ print $4; exit }')
+	echo "${state:-unknown}${addr:+ $addr}"
+}
+
+# can0: its state (ERROR-ACTIVE is a healthy bus), bitrate, and errors.
+can() {
+	[ -e "$R/sys/class/net/can0" ] || { echo none; return; }
+	if [ "$(first /sys/class/net/can0/operstate)" = down ]; then echo down; return; fi
+	run_ip -details -statistics link show can0 | awk '
+		/can (<[^>]*> )?state / { for (i = 1; i <= NF; i++) if ($i == "state") st = $(i + 1) }
+		/^[ \t]*bitrate / { br = $2 }
+		/^[ \t]*dbitrate / { dbr = $2 }
+		/re-started bus-errors/ { getline; restarts = $1; buserr = $2 }
+		END {
+			out = (st ? st : "up")
+			if (br) out = out " " br
+			if (dbr) out = out "/" dbr " FD"
+			if (restarts != "") out = out ", " restarts " restarts, " buserr " bus errors"
+			print out
+		}'
+}
+
+# The IMU, by its IIO devices' names (st_lsm6dsx: lsm6ds3tr-c_accel, _gyro).
+imu() {
+	n=""
+	for d in "$R"/sys/bus/iio/devices/iio:device*; do
+		[ -r "$d/name" ] || continue
+		case "$(cat "$d/name")" in *_accel | *_gyro) n="$n${n:+ }$(cat "$d/name")" ;; esac
+	done
+	echo "${n:-none}"
+}
+
+# The M0's link: the AMP driver, and rpmsg devices if its firmware answered.
+m0() {
+	amp=no
+	[ -e "$R/sys/rk_amp/boot_cpu" ] && amp=yes
+	rp=$(ls "$R"/dev/rpmsg* 2>/dev/null | wc -l)
+	echo "amp driver $amp, $rp rpmsg devices"
+}
+
+ssh_state() {
+	if [ -e "$R/data/catalyst/ssh-disabled" ]; then echo off
+	elif [ -n "$R" ]; then echo on
+	elif pidof dropbear >/dev/null 2>&1; then echo on
+	else echo "on, not running"
+	fi
+}
+
+all="version uptime load temp memory data eth0 usb0 can imu m0 ssh"
+value() {
+	case "$1" in
+	version) v=$(version); echo "${v:-none}" ;;
+	uptime) uptime_s ;;
+	load) load ;;
+	temp) temp ;;
+	memory) memory ;;
+	data) data ;;
+	eth0 | usb0) iface "$1" ;;
+	can) can ;;
+	imu) imu ;;
+	m0) m0 ;;
+	ssh) ssh_state ;;
+	*) return 1 ;;
+	esac
+}
+
+if [ $# -gt 0 ]; then
+	case "$1" in
+	-h | --help) sed -n '2,9s/^# \{0,1\}//p' "$0"; exit 0 ;;
+	esac
+	value "$1" || { echo "catalyst-status: no '$1' (one of: $all)" >&2; exit 2; }
+	exit 0
+fi
+for k in $all; do
+	printf '%s: %s\n' "$k" "$(value "$k")"
+done

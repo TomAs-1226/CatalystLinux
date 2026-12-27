@@ -1,0 +1,62 @@
+#!/sbin/openrc-run
+# The robot's CAN bus (can0, CAN0 on pins 5/6), up from boot: 1 Mbit/s classic
+# CAN, the FRC bus's speed, so the Arc hears the roboRIO and the motor
+# controllers without anyone typing `ip link`. FD is off by default: a CAN FD
+# frame on a bus of classic devices is an error frame to each of them.
+#
+# A bus-off (a short, a loose wire) is recovered by itself after 100 ms,
+# rather than leaving CAN dead until the next restart.
+#
+# /data/catalyst/can, if present, says otherwise ("catalyst-can-set" writes it):
+#   off                    leave can0 down
+#   <bitrate>              classic CAN at that rate, e.g. 500000
+#   <bitrate> <dbitrate>   CAN FD, e.g. 1000000 5000000 (a CANivore-style FD bus)
+
+description="The robot's CAN bus"
+
+depend() {
+	need catalyst-early
+	after catalyst-late
+}
+
+CONF=/data/catalyst/can
+IF=can0
+
+start() {
+	set -- $(cat "$CONF" 2>/dev/null)
+	if [ "$1" = off ]; then
+		einfo "CAN: switched off"
+		return 0
+	fi
+	bitrate=${1:-1000000}
+	dbitrate=$2
+	case "$bitrate$dbitrate" in
+	*[!0-9]*)
+		ewarn "CAN: $CONF does not read as rates ('$*'): using 1000000"
+		bitrate=1000000
+		dbitrate=
+		;;
+	esac
+	if [ ! -e /sys/class/net/$IF ]; then
+		eend 1 "CAN: there is no $IF"
+		return 1
+	fi
+	if [ -n "$dbitrate" ]; then
+		ebegin "CAN: $IF at $bitrate, data at $dbitrate (FD)"
+		set -- fd on dbitrate "$dbitrate"
+	else
+		ebegin "CAN: $IF at $bitrate"
+		set -- fd off
+	fi
+	ip link set $IF down 2>/dev/null
+	ip link set $IF type can bitrate "$bitrate" "$@" restart-ms 100 &&
+		ip link set $IF txqueuelen 256 &&
+		ip link set $IF up
+	eend $?
+}
+
+stop() {
+	ebegin "CAN: $IF down"
+	ip link set $IF down 2>/dev/null
+	eend 0
+}
