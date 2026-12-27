@@ -4,6 +4,7 @@ members = [
     "crates/detent", "crates/bezel", "crates/nt4", "crates/apriltag", "crates/localmodel", "crates/speech", "apps/shell", "apps/play", "apps/update", "apps/flasher", "apps/ai-cli",
     # The computer companion: the handheld's service, the Windows app, and what they share.
     "crates/companion-proto", "apps/companiond", "apps/companion",
+    "apps/ghostd",
     # Claude from the handheld: the bridge Companion runs on the computer.
     "crates/claude-bridge",
     # Music's sound after the decoder (spatial, the equalizer, loudness,

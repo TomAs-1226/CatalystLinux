@@ -1,0 +1,23 @@
+[package]
+name = "catalyst-ghostd"
+description = "Catalyst Ghost on the Arc: rebuild a recorded drive into a path the robot can follow, and follow it live — fused pose, recovery, and the result published to FrcCatalyst."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "ghostd"
+path = "src/main.rs"
+
+[dependencies]
+ghost-replay.workspace = true
+sensor-merge.workspace = true
+traj-smooth.workspace = true
+traj-replan.workspace = true
+recovery.workspace = true
+catalyst-nt.workspace = true
+nt4.workspace = true
+flow-sensor = { path = "../../crates/flow-sensor" }
+
+[dev-dependencies]
+imu-fusion.workspace = true

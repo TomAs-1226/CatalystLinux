@@ -191,12 +191,15 @@ pub struct RecoveryMonitor {
     replanning: bool,
     /// Where on the path the robot was last cycle, metres.
     last_s: Option<f64>,
+    /// The impact readings last cycle, to see a hit arrive rather than
+    /// re-count one the fuser still reports.
+    last_impact: (f32, f32),
 }
 
 impl RecoveryMonitor {
     /// A monitor with these thresholds.
     pub fn new(p: RecoveryParams) -> Self {
-        RecoveryMonitor { p, since_hit: f64::INFINITY, not_ok_for: 0.0, replanning: false, last_s: None }
+        RecoveryMonitor { p, since_hit: f64::INFINITY, not_ok_for: 0.0, replanning: false, last_s: None, last_impact: (0.0, 0.0) }
     }
 
     /// The parameters in use.
@@ -215,7 +218,13 @@ impl RecoveryMonitor {
         let dt = if dt.is_finite() && dt > 0.0 { dt } else { 0.0 };
         let d = fuser.diagnostics();
 
-        let hit = d.accel_mag > self.p.accel_spike_thresh || d.flex_mag > self.p.flex_spike_thresh;
+        // A hit is a reading that crosses its threshold, or a new reading over
+        // it. The fuser keeps reporting its last IMU sample until the next
+        // one, so a reading that has not changed is the same hit.
+        let impact = (d.accel_mag, d.flex_mag);
+        let over = |(a, f): (f32, f32)| a > self.p.accel_spike_thresh || f > self.p.flex_spike_thresh;
+        let hit = over(impact) && (!over(self.last_impact) || impact != self.last_impact);
+        self.last_impact = impact;
         if hit {
             self.since_hit = 0.0;
         } else {
@@ -365,6 +374,33 @@ mod tests {
         let d = m.step(DT, &mut f, &line());
         assert_eq!((d.action, d.state), (RecoveryAction::Follow, RebuildState::Follow));
         assert!(!d.hit && !d.reset_from_vision);
+    }
+
+    #[test]
+    fn a_stale_reading_is_one_hit_not_many() {
+        let mut f = fuser_at(2.0, 0.0, 0.0);
+        let mut m = RecoveryMonitor::default();
+        f.update(DT, Obs::Imu(Sample { ang_vel: Vec3::default(), lin_acc: Vec3::new(0.0, 30.0, 0.0) }));
+        assert!(m.step(DT, &mut f, &line()).hit);
+        // No new IMU sample: the fuser still reports 30 m/s², but that is the
+        // same hit, and once the window passes (with vision confirming the
+        // pose) the robot follows again.
+        let mut last = None;
+        for i in 0..100 {
+            f.update(DT, Obs::Flow { dx: 0.0, dy: 0.0 });
+            // The gyro's heading (a yaw, not an IMU sample: the fuser's last
+            // acceleration stays the stale 30 m/s²).
+            f.update(0.0, Obs::Yaw { theta_deg: 0.0 });
+            if i % 10 == 0 {
+                // A camera confirms where the robot is.
+                f.update(0.0, Obs::AprilTag { pose: pose(2.0, 0.0, 0.0), tag_id: 2 });
+            }
+            let d = m.step(DT, &mut f, &line());
+            assert!(!d.hit);
+            last = Some(d);
+        }
+        let last = last.unwrap();
+        assert_eq!(last.state, RebuildState::Follow, "{last:?}");
     }
 
     #[test]
