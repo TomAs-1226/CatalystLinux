@@ -71,6 +71,10 @@ pub struct ArcManifest {
     /// The oldest runtime version it runs on.
     pub needs: String,
     pub hardware: Vec<HardwarePerm>,
+    /// Words in `hardware =` that name no [`HardwarePerm`], as written. Kept
+    /// so the error can name them: [`ArcManifest::check`], [`ArcPackage::pack`]
+    /// and [`ArcPackage::load`] refuse a manifest with any.
+    pub unknown_hardware: Vec<String>,
     pub author: String,
     pub licence: String,
     pub about: String,
@@ -97,9 +101,17 @@ impl ArcManifest {
                 "needs" => m.needs = value.to_owned(),
                 "hardware" => {
                     for word in value.split([',', ' ']).filter(|w| !w.trim().is_empty()) {
-                        if let Some(p) = HardwarePerm::from_name(word) {
-                            if !m.hardware.contains(&p) {
-                                m.hardware.push(p);
+                        match HardwarePerm::from_name(word) {
+                            Some(p) => {
+                                if !m.hardware.contains(&p) {
+                                    m.hardware.push(p);
+                                }
+                            }
+                            None => {
+                                let word = word.trim().to_owned();
+                                if !m.unknown_hardware.contains(&word) {
+                                    m.unknown_hardware.push(word);
+                                }
                             }
                         }
                     }
@@ -127,7 +139,14 @@ impl ArcManifest {
         line("version", &self.version);
         line("entry", &self.entry);
         line("needs", &self.needs);
-        let hw: Vec<&str> = self.hardware.iter().map(|p| p.name()).collect();
+        // Unknown words are written back too, so a round trip never drops one
+        // silently; `check` is what refuses them.
+        let hw: Vec<&str> = self
+            .hardware
+            .iter()
+            .map(|p| p.name())
+            .chain(self.unknown_hardware.iter().map(String::as_str))
+            .collect();
         line("hardware", &hw.join(", "));
         line("author", &self.author);
         line("licence", &self.licence);
@@ -169,6 +188,7 @@ impl ArcManifest {
                 problems.push(format!("{key}: must be one line"));
             }
         }
+        problems.extend(self.hardware_problems());
         if self.entry == MANIFEST {
             problems.push(format!("entry: `{MANIFEST}` is the manifest's own name"));
         }
@@ -176,6 +196,30 @@ impl ArcManifest {
             Ok(())
         } else {
             Err(problems)
+        }
+    }
+}
+
+impl ArcManifest {
+    /// One message per `hardware =` word that names no permission, saying which
+    /// ones exist. A misspelt permission (`imu, cann`) would otherwise leave the
+    /// program without the hardware it needs, or show the wrong list before it
+    /// runs, so it is an error, not a word skipped.
+    pub fn hardware_problems(&self) -> Vec<String> {
+        let known: Vec<&str> = HardwarePerm::ALL.iter().map(|p| p.name()).collect();
+        self.unknown_hardware
+            .iter()
+            .map(|w| format!("hardware: unknown permission `{w}` (known: {})", known.join(", ")))
+            .collect()
+    }
+
+    /// `Err` naming every unknown hardware permission, if there is one.
+    fn require_known_hardware(&self) -> Result<()> {
+        let problems = self.hardware_problems();
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(Error::pkg(problems.join("; ")))
         }
     }
 }
@@ -207,6 +251,7 @@ pub struct ArcPackage {
 impl ArcPackage {
     /// Pack into the `.arc` bytes (gzipped tar).
     pub fn pack(&self) -> Result<Vec<u8>> {
+        self.manifest.require_known_hardware()?;
         let entry = if self.manifest.entry.is_empty() {
             DEFAULT_ENTRY
         } else {
@@ -254,6 +299,7 @@ impl ArcPackage {
             .map(|(_, d, _)| String::from_utf8_lossy(d).into_owned())
             .ok_or_else(|| Error::pkg("no `arc` manifest inside"))?;
         let manifest = ArcManifest::parse(&manifest_text);
+        manifest.require_known_hardware()?;
         let entry = if manifest.entry.is_empty() {
             DEFAULT_ENTRY.to_owned()
         } else {
@@ -316,6 +362,35 @@ mod tests {
         assert_eq!(m.hardware, vec![HardwarePerm::Imu, HardwarePerm::Can, HardwarePerm::Record]);
         assert_eq!(m.unknown, vec!["future".to_owned()]);
         assert!(m.check().is_ok());
+    }
+
+    #[test]
+    fn an_unknown_hardware_permission_is_an_error() {
+        let m = ArcManifest::parse(
+            "id = x\nname = X\nversion = 1.0.0\nhardware = imu, cann, telepathy, cann\n",
+        );
+        // The known ones still parse; the unknown ones are kept, once each.
+        assert_eq!(m.hardware, vec![HardwarePerm::Imu]);
+        assert_eq!(m.unknown_hardware, vec!["cann".to_owned(), "telepathy".to_owned()]);
+        let problems = m.check().unwrap_err();
+        assert_eq!(problems.len(), 2, "{problems:?}");
+        assert!(problems[0].contains("unknown permission `cann`"), "{problems:?}");
+        assert!(problems[0].contains("known: imu, flow, can"), "{problems:?}");
+        assert!(problems[1].contains("`telepathy`"), "{problems:?}");
+        // Rendering keeps the word, so the error survives a round trip.
+        assert_eq!(ArcManifest::parse(&m.render()).unknown_hardware, m.unknown_hardware);
+
+        // Packing refuses it, and so does loading a package someone else packed.
+        let pkg = ArcPackage { manifest: m.clone(), script: "halt\n".to_owned(), resources: vec![] };
+        let err = pkg.pack().unwrap_err().to_string();
+        assert!(err.contains("unknown permission `cann`"), "{err}");
+        let bytes = appkg::pack(&[
+            appkg::Entry { path: MANIFEST.to_owned(), data: m.render().into_bytes(), executable: false },
+            appkg::Entry { path: DEFAULT_ENTRY.to_owned(), data: b"halt\n".to_vec(), executable: false },
+        ])
+        .unwrap();
+        let err = ArcPackage::load(&bytes).unwrap_err().to_string();
+        assert!(err.contains("unknown permission `telepathy`"), "{err}");
     }
 
     #[test]

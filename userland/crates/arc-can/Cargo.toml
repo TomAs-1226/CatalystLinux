@@ -1,6 +1,6 @@
 [package]
 name = "arc-can"
-description = "FRC CAN (2.0B / FD) sensor node and motor command gateway for Catalyst Arc."
+description = "FRC CAN (2.0B / FD) sensor node and passive bus sniffer for Catalyst Arc."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

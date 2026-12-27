@@ -25,3 +25,5 @@ engine.run()?;                                // 逐条执行
 
 真机只需实现 `arc_runtime::Hardware` trait（读写 IMU、CAN FD、GPIO、ADC、LED 等），
 替换 `MockHardware` 即可。包格式（`ArcPackage`）复用 `appkg` 的 gzipped tar 与 Ed25519 签名。
+清单里 `hardware =` 写了不认识的权限名（如拼错的 `cann`）是错误，打包与加载都会失败并点名该权限，
+见 `docs/package-format.md`。

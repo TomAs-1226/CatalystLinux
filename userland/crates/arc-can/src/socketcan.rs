@@ -5,8 +5,8 @@
 //! 经典帧 `len ≤ 8` 且 `flags == 0`；FD 帧 `len ≤ 64` 或带 FD 标志。
 //! 只处理 29 位扩展帧：收到的 11 位标准帧、RTR 帧的 ID 会被当成扩展 ID（标志位被掩掉）。
 //!
-//! 注意：本模块仅 Linux 可用。ID 编解码与帧编解码（`crate::id` / `crate::frame` /
-//! `crate::motor`）为纯位运算，可在任意平台编译运行；本模块在非 Linux 平台上
+//! 注意：本模块仅 Linux 可用。ID 编解码、帧编解码与总线监听（`crate::id` /
+//! `crate::frame` / `crate::sniff`）为纯计算，可在任意平台编译运行；本模块在非 Linux 平台上
 //! 仍可通过编译（类型检查），但无法运行。
 
 use std::ffi::CString;

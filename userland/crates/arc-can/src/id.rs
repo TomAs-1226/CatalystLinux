@@ -33,17 +33,73 @@ pub mod device_type {
     pub const SERVO_CONTROLLER: u8 = 12;
     pub const COLOR_SENSOR: u8 = 13;
     pub const FIRMWARE_UPDATE: u8 = 31;
+
+    /// The FRC table's name for a device type; 14–30 are "Reserved".
+    pub fn name(code: u8) -> &'static str {
+        match code {
+            BROADCAST => "Broadcast",
+            ROBOT_CONTROLLER => "Robot Controller",
+            MOTOR_CONTROLLER => "Motor Controller",
+            RELAY_CONTROLLER => "Relay Controller",
+            GYRO_SENSOR => "Gyro Sensor",
+            ACCELEROMETER => "Accelerometer",
+            DISTANCE_SENSOR => "Distance Sensor",
+            ENCODER => "Encoder",
+            POWER_DISTRIBUTION => "Power Distribution",
+            PNEUMATICS => "Pneumatics",
+            MISCELLANEOUS => "Miscellaneous",
+            IO_BREAKOUT => "IO Breakout",
+            SERVO_CONTROLLER => "Servo Controller",
+            COLOR_SENSOR => "Color Sensor",
+            FIRMWARE_UPDATE => "Firmware Update",
+            _ => "Reserved",
+        }
+    }
+
+    /// Short words a command line may use for a device type.
+    const WORDS: [(&str, u8); 16] = [
+        ("broadcast", BROADCAST),
+        ("robot", ROBOT_CONTROLLER),
+        ("motor", MOTOR_CONTROLLER),
+        ("relay", RELAY_CONTROLLER),
+        ("gyro", GYRO_SENSOR),
+        ("accel", ACCELEROMETER),
+        ("distance", DISTANCE_SENSOR),
+        ("encoder", ENCODER),
+        ("power", POWER_DISTRIBUTION),
+        ("pneumatics", PNEUMATICS),
+        ("misc", MISCELLANEOUS),
+        ("io", IO_BREAKOUT),
+        ("servo", SERVO_CONTROLLER),
+        ("color", COLOR_SENSOR),
+        ("firmware", FIRMWARE_UPDATE),
+        ("pdh", POWER_DISTRIBUTION),
+    ];
+
+    /// A device type from a number (`2`, `0x02`) or a short word (`motor`,
+    /// `gyro`, `misc`, …), case ignored.
+    pub fn parse(text: &str) -> Option<u8> {
+        let t = text.trim().to_ascii_lowercase();
+        if let Some(n) = super::parse_number(&t) {
+            return u8::try_from(n).ok().filter(|n| *n <= 31);
+        }
+        WORDS.iter().find(|(w, _)| *w == t).map(|(_, c)| *c)
+    }
 }
 
 /// CAN 厂商码（8 位，位 [23:16]）。
 pub mod manufacturer {
     pub const BROADCAST: u8 = 0;
     pub const NI: u8 = 1;
-    /// Luminary Micro (the original Jaguar). Not Limelight: Limelight has no
-    /// manufacturer code in the FRC CAN table.
+    /// Luminary Micro (the original Jaguar) in the 2026-and-earlier table.
+    /// WPILib's current (2027, Systemcore) table gives code 2 to Limelight.
     pub const LUMINARY_MICRO: u8 = 2;
-    /// DEKA (not "FIRST").
+    /// Code 2 in the current WPILib table.
+    pub const LIMELIGHT: u8 = 2;
+    /// DEKA in the 2026-and-earlier table; "FIRST" in the current one.
     pub const DEKA: u8 = 3;
+    /// Code 3 in the current WPILib table.
+    pub const FIRST: u8 = 3;
     /// Cross the Road Electronics（Talon FX 等）。
     pub const CTRE: u8 = 4;
     /// REV Robotics（SPARK MAX 等）。
@@ -66,6 +122,88 @@ pub mod manufacturer {
     pub const SWYFT_ROBOTICS: u8 = 18;
     pub const LUMYN_LABS: u8 = 19;
     pub const BRUSHLAND_LABS: u8 = 20;
+    pub const LARKSPUR_INDUSTRIES: u8 = 21;
+    pub const MELONBOTICS: u8 = 22;
+
+    /// The FRC table's name for a manufacturer; 23–255 are "Reserved". Codes 2
+    /// and 3 carry both names they have had (see [`LUMINARY_MICRO`], [`DEKA`]).
+    pub fn name(code: u8) -> &'static str {
+        match code {
+            BROADCAST => "Broadcast",
+            NI => "NI",
+            LUMINARY_MICRO => "Luminary Micro/Limelight",
+            DEKA => "DEKA/FIRST",
+            CTRE => "CTR Electronics",
+            REV => "REV Robotics",
+            GRAPPLE => "Grapple",
+            MINDSENSORS => "MindSensors",
+            TEAM_USE => "Team Use",
+            KAUAI_LABS => "Kauai Labs",
+            COPPERFORGE => "Copperforge",
+            PWF => "Playing With Fusion",
+            STUDICA => "Studica",
+            THE_THRIFTY_BOT => "The Thrifty Bot",
+            REDUX_ROBOTICS => "Redux Robotics",
+            ANDYMARK => "AndyMark",
+            VIVID_HOSTING => "Vivid Hosting",
+            VERTOS_ROBOTICS => "Vertos Robotics",
+            SWYFT_ROBOTICS => "SWYFT Robotics",
+            LUMYN_LABS => "Lumyn Labs",
+            BRUSHLAND_LABS => "Brushland Labs",
+            LARKSPUR_INDUSTRIES => "Larkspur Industries",
+            MELONBOTICS => "Melonbotics",
+            _ => "Reserved",
+        }
+    }
+
+    /// Short words a command line may use for a manufacturer.
+    const WORDS: [(&str, u8); 26] = [
+        ("broadcast", BROADCAST),
+        ("ni", NI),
+        ("luminary", LUMINARY_MICRO),
+        ("limelight", LIMELIGHT),
+        ("deka", DEKA),
+        ("first", FIRST),
+        ("ctre", CTRE),
+        ("rev", REV),
+        ("grapple", GRAPPLE),
+        ("mindsensors", MINDSENSORS),
+        ("team", TEAM_USE),
+        ("kauai", KAUAI_LABS),
+        ("copperforge", COPPERFORGE),
+        ("pwf", PWF),
+        ("studica", STUDICA),
+        ("ttb", THE_THRIFTY_BOT),
+        ("redux", REDUX_ROBOTICS),
+        ("andymark", ANDYMARK),
+        ("vivid", VIVID_HOSTING),
+        ("vertos", VERTOS_ROBOTICS),
+        ("swyft", SWYFT_ROBOTICS),
+        ("lumyn", LUMYN_LABS),
+        ("brushland", BRUSHLAND_LABS),
+        ("larkspur", LARKSPUR_INDUSTRIES),
+        ("melonbotics", MELONBOTICS),
+        ("thriftybot", THE_THRIFTY_BOT),
+    ];
+
+    /// A manufacturer from a number (`5`, `0x05`) or a short word (`rev`,
+    /// `ctre`, `team`, …), case ignored.
+    pub fn parse(text: &str) -> Option<u8> {
+        let t = text.trim().to_ascii_lowercase();
+        if let Some(n) = super::parse_number(&t) {
+            return u8::try_from(n).ok();
+        }
+        WORDS.iter().find(|(w, _)| *w == t).map(|(_, c)| *c)
+    }
+}
+
+/// A decimal or `0x` hexadecimal number.
+pub(crate) fn parse_number(text: &str) -> Option<u32> {
+    let t = text.trim();
+    match t.strip_prefix("0x").or_else(|| t.strip_prefix("0X")) {
+        Some(hex) => u32::from_str_radix(hex, 16).ok(),
+        None => t.parse().ok(),
+    }
 }
 
 // 各字段在 29-bit ID 内的位偏移。
@@ -179,6 +317,22 @@ mod tests {
         assert_eq!(CanId::new(0, 0, 0, 0, 1).unwrap().encode(), 1);
         // Bits above 28 (the kernel's EFF/RTR/ERR flags) do not leak into a field.
         assert_eq!(CanId::decode(0xE000_0000), CanId::decode(0));
+    }
+
+    #[test]
+    fn names_and_words() {
+        assert_eq!(device_type::name(2), "Motor Controller");
+        assert_eq!(device_type::name(20), "Reserved");
+        assert_eq!(manufacturer::name(5), "REV Robotics");
+        assert_eq!(manufacturer::name(8), "Team Use");
+        assert_eq!(manufacturer::name(200), "Reserved");
+        assert_eq!(manufacturer::parse("REV"), Some(manufacturer::REV));
+        assert_eq!(manufacturer::parse("0x04"), Some(manufacturer::CTRE));
+        assert_eq!(manufacturer::parse("256"), None);
+        assert_eq!(device_type::parse("misc"), Some(device_type::MISCELLANEOUS));
+        assert_eq!(device_type::parse("31"), Some(31));
+        assert_eq!(device_type::parse("32"), None);
+        assert_eq!(device_type::parse("toaster"), None);
     }
 
     #[test]

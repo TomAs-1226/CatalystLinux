@@ -38,7 +38,12 @@ about = 读 IMU 姿态并在 CAN 上广播
 | `hardware` | 用到的硬件，逗号/空格分隔：`imu flow can uart gpio adc led pwm record` |
 | `author` / `licence` / `about` | 元信息（可选） |
 
-未知键保留不报错（向前兼容，同 appkg 的 `unknown` 约定）。
+未知**键**保留不报错（向前兼容，同 appkg 的 `unknown` 约定）。
+
+但 `hardware =` 里的未知**权限名**是错误：`imu, cann` 这样拼错一个，程序就拿不到它要的硬件，
+运行前显示的权限清单也不对。`ArcManifest::parse` 把它们记在 `unknown_hardware` 里，
+`check()` 为每个报一条 ``hardware: unknown permission `cann` (known: imu, flow, …)``，
+`ArcPackage::pack` 拒绝打包，`ArcPackage::load` 拒绝打开（`arc-run` 因此报错退出）。
 
 ## 签名
 
