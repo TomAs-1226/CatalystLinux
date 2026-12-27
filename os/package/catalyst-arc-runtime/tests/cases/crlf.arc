@@ -1,2 +1,0 @@
-PRINT "dos"
-PRINT "line"

@@ -1,0 +1,15 @@
+config BR2_PACKAGE_CATALYST_ARC_RUN
+	bool "catalyst-arc-run"
+	depends on BR2_PACKAGE_HOST_RUSTC_TARGET_ARCH_SUPPORTS
+	select BR2_PACKAGE_HOST_RUSTC
+	help
+	  arc-run, the Catalyst Arc's .arc robot-program runtime, from
+	  userland/crates/arc-runtime: it reads a .arc package (a gzipped
+	  tar of an `arc` manifest and `main.arc`, Ed25519-signed) or a
+	  bare script, checks it and runs it. Cross-built with cargo for
+	  the board.
+
+	  For now it runs a program on the crate's simulator
+	  (MockHardware): the crate has no board backend yet, so it
+	  checks and dry-runs programs on the Arc rather than driving
+	  CAN or GPIO.

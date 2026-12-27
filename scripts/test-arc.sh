@@ -8,7 +8,7 @@
 #     and passes shellcheck when it is installed.
 #  2. catalyst-status, against a made-up /proc, /sys and `ip` output.
 #  3. catalyst-can-set refuses rates that are not numbers.
-#  4. The arc runtime's own tests (os/package/catalyst-arc-runtime/tests).
+# (arc-run, the .arc runtime, is userland/crates/arc-runtime: `cargo test`.)
 set -eu
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
@@ -29,7 +29,7 @@ ok "every script parses"
 if command -v shellcheck >/dev/null 2>&1; then
 	# openrc-run scripts are sh with a few names defined by OpenRC.
 	if shellcheck -s sh -S error "$OV"/etc/init.d/catalyst-can "$OV"/usr/sbin/catalyst-can-set \
-		"$OV"/usr/bin/catalyst-status "$OV"/etc/init.d/catalyst-arc-run; then
+		"$OV"/usr/bin/catalyst-status; then
 		ok "shellcheck (errors) on the 1.7.0 scripts"
 	else
 		bad "shellcheck"
@@ -109,9 +109,6 @@ for args in "fast" "1000000 5M" "1 2 3"; do
 		ok "catalyst-can-set refuses '$args'"
 	fi
 done
-
-# --- 4. the arc runtime ---
-if sh "$HERE/os/package/catalyst-arc-runtime/tests/run.sh"; then ok "arc runtime"; else bad "arc runtime"; fi
 
 echo
 if [ "$fail" -eq 0 ]; then echo "test-arc: all passed"; else echo "test-arc: $fail failed"; exit 1; fi

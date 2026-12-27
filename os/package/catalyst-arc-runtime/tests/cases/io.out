@@ -1,4 +1,0 @@
-1 12000
-[gpio STATUS_LED=1]
-[sleep 20]
-exit 0
