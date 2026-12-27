@@ -1,0 +1,13 @@
+[package]
+name = "neon-dsp"
+description = "NEON SIMD 加速的传感器信号处理库: 向量运算、FIR/IIR 滤波、姿态解算 (Mahony/Madgwick) 与 AES 软件实现, 供 RK3506G2 (Cortex-A7) 使用。"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+build = "build.rs"
+
+[build-dependencies]
+cc = "1"
+
+[lib]
+name = "neon_dsp"

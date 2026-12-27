@@ -1,0 +1,14 @@
+[package]
+name = "flow-sensor"
+description = "PMW3901 optical-flow sensor user-space driver (spidev) and visual-inertial odometry for the Catalyst Arc."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "flow_sensor"
+
+[dependencies]
+# 仅用 libc 做 SPI_IOC_MESSAGE ioctl；spidev 传输层在非 Linux 平台自动裁剪，
+# 其余（寄存器表 / 位移积分 / 陀螺补偿）在任何平台都能编译与测试。
+libc = "0.2"

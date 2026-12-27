@@ -1,0 +1,3 @@
+name = blink-and-report
+version = 1.0
+about = Blink the status LED, then report the die temperature and digital inputs.

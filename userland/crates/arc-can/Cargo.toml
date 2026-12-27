@@ -1,0 +1,12 @@
+[package]
+name = "arc-can"
+description = "FRC CAN (2.0B / FD) sensor node and motor command gateway for Catalyst Arc."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# 无外部依赖：CAN 通过 Linux socketcan (PF_CAN / CAN_RAW) 以 libc 原始 FFI 实现，
+# 目标平台为 Catalyst Arc (RK3506G2, 32-bit ARMv7 / armhf Linux)。ID 编解码与
+# 传感器帧编解码为纯位运算，可在任意平台编译与运行单元测试；socket 收发仅 Linux 可用。
+
+[dependencies]

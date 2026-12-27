@@ -1,0 +1,8 @@
+[package]
+name = "imu-fusion"
+description = "Multi-IMU rigid-body fusion for the Catalyst Arc: relative velocity and deformation between two IMUs (e.g. a CTRE Pigeon 2 and the board's LSM6DS3) whose mount poses are known."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

@@ -109,6 +109,22 @@ CONFIG_SWAP=y
 CONFIG_ZRAM=m
 CONFIG_CRYPTO_LZ4=m
 
+# --- the hardware crypto engine (crypto-v4) and true random number generator ---
+# The Cortex-A7 has no AES/SHA instructions, but the RK3506 has a crypto-v4
+# engine at 0xff700000 and a hardware TRNG at 0xff710000. The AF_ALG socket
+# interface exposes both to userspace (and to the kernel's own dm-crypt etc.).
+CONFIG_CRYPTO=y
+CONFIG_CRYPTO_HW=y
+CONFIG_CRYPTO_DEV_ROCKCHIP=y
+CONFIG_CRYPTO_DEV_ROCKCHIP_V2=y
+CONFIG_HW_RANDOM=y
+CONFIG_HW_RANDOM_ROCKCHIP=y
+CONFIG_CRYPTO_AEAD=y
+CONFIG_CRYPTO_AES=y
+CONFIG_CRYPTO_GCM=y
+CONFIG_CRYPTO_SHA256=y
+CONFIG_CRYPTO_SHA512=y
+
 # --- what the Arc does not have ---
 # CONFIG_DRM is not set
 # CONFIG_FB is not set
@@ -128,3 +144,19 @@ CONFIG_CRYPTO_LZ4=m
 # CONFIG_ROCKCHIP_DSMC is not set
 # CONFIG_ROCKCHIP_DSMC_SLAVE is not set
 # CONFIG_ROCKCHIP_FLEXBUS_DAC is not set
+
+# --- the Cortex-M0 real-time core (Rockchip's AMP framework, not remoteproc) ---
+# Rockchip has no remoteproc driver for the RK3506 M0. The M0 is brought up by
+# the "rockchip,amp" driver (turns on its clocks + INTMUX) and talks to Linux
+# over rpmsg through the mailbox: drivers/rpmsg/rockchip_rpmsg_mbox.c over
+# drivers/mailbox/rockchip-mailbox.c. Nothing here needs CONFIG_REMOTEPROC.
+CONFIG_MAILBOX=y
+CONFIG_ROCKCHIP_MBOX=y
+CONFIG_ROCKCHIP_AMP=y
+CONFIG_HWSPINLOCK=y
+CONFIG_RPMSG=y
+CONFIG_RPMSG_ROCKCHIP_MBOX=y
+CONFIG_RPMSG_VIRTIO=y
+# Optional but useful: user-space rpmsg endpoints (/dev/rpmsg*, /dev/rpmsg_ctrl*).
+CONFIG_RPMSG_CHAR=y
+CONFIG_RPMSG_CTRL=y

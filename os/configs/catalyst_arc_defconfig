@@ -44,6 +44,7 @@ BR2_LINUX_KERNEL_CONFIG_FRAGMENT_FILES="$(BR2_EXTERNAL_CATALYST_PATH)/board/cata
 BR2_LINUX_KERNEL_ZIMAGE=y
 BR2_LINUX_KERNEL_DTS_SUPPORT=y
 BR2_LINUX_KERNEL_CUSTOM_DTS_PATH="$(BR2_EXTERNAL_CATALYST_PATH)/board/catalyst-arc/dts/rk3506g-catalyst-arc.dts"
+BR2_LINUX_KERNEL_PATCH="$(BR2_EXTERNAL_CATALYST_PATH)/board/catalyst-arc/linux/patches"
 BR2_LINUX_KERNEL_NEEDS_HOST_OPENSSL=y
 
 # --- the bootloader: mainline U-Boot with Armbian's RK3506 patches ---
@@ -93,6 +94,8 @@ BR2_PACKAGE_I2C_TOOLS=y
 # resize2fs, to grow /data over the whole card on first boot.
 BR2_PACKAGE_E2FSPROGS=y
 BR2_PACKAGE_E2FSPROGS_RESIZE2FS=y
+# The .arc program-package runtime (the `arc` command).
+BR2_PACKAGE_CATALYST_ARC_RUNTIME=y
 
 # --- the card ---
 BR2_TARGET_ROOTFS_EXT2=y

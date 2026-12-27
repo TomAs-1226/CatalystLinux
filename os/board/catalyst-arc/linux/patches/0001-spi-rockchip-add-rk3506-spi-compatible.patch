@@ -1,0 +1,52 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Catalyst Arc <arc@catalyst>
+Date: Sun, 27 Dec 2026 20:30:00 +0800
+Subject: [PATCH] spi: rockchip: add rockchip,rk3506-spi to the match table
+
+The RK3506 SPI controller is a VER2 IP (the same generation as the
+RV1106/RV1126/px30 controllers), but its compatible string was missing
+from rockchip_spi_dt_match[]. The board's device tree declares
+`compatible = "rockchip,rk3506-spi", "rockchip,rk3066-spi"`, so the
+driver fell back to the 2012 rk3066 (VER1) binding. Without the correct
+binding the controller reads its VERSION register wrongly and every SPI
+transfer returns 0x00, which is why the LSM6DS3TR-C IMU's who-am-i read
+0x00 and the sensor never probed.
+
+Add the rk3506 entry (no quirk, matching rv1106/rv1126) so the driver
+binds to the VER2 IP path and reads the VERSION register through its own
+generation's layout.
+
+While here, fix rockchip_spi_runtime_resume(): it disabled apb_pclk when
+spiclk failed to enable but still returned 0, swallowing the error.
+
+Signed-off-by: Catalyst Arc <arc@catalyst>
+---
+ drivers/spi/spi-rockchip.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/drivers/spi/spi-rockchip.c b/drivers/spi/spi-rockchip.c
+index 000000000000..000000000000 100644
+--- a/drivers/spi/spi-rockchip.c
++++ b/drivers/spi/spi-rockchip.c
+@@ -1320,8 +1320,10 @@ static int rockchip_spi_runtime_resume(struct device *dev)
+ 		return ret;
+ 
+ 	ret = clk_prepare_enable(rs->spiclk);
+-	if (ret < 0)
++	if (ret < 0) {
+ 		clk_disable_unprepare(rs->apb_pclk);
++		return ret;
++	}
+ 
+ 	if (rs->retry_poll)
+ 		rs->retry_poll_active = false;
+@@ -1390,6 +1392,7 @@ static const struct of_device_id rockchip_spi_dt_match[] = {
+ 	{ .compatible = "rockchip,rk3328-spi", },
+ 	{ .compatible = "rockchip,rk3368-spi", },
+ 	{ .compatible = "rockchip,rk3399-spi", },
++	{ .compatible = "rockchip,rk3506-spi", },
+ 	{ .compatible = "rockchip,rv1106-spi", },
+ 	{ .compatible = "rockchip,rv1108-spi", },
+ 	{ .compatible = "rockchip,rv1126-spi", },
+-- 
+2.43.0

@@ -1,0 +1,8 @@
+[package]
+name = "ghost-replay"
+description = "Record and replay a robot pose as a 'ghost' trajectory for the Catalyst Arc, wire-compatible with FrcCatalyst's GhostReplay (/Catalyst/Ghost/Pose)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]

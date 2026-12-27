@@ -1,0 +1,18 @@
+[package]
+name = "catalyst-arc-runtime"
+description = "Catalyst Arc's .arc robot programs: the instruction DSL, the on-board runtime, and the .arc package format."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "arc_runtime"
+
+[[bin]]
+name = "arc-run"
+path = "src/bin/arc-run.rs"
+
+[dependencies]
+# The .arc package reuses appkg's gzipped-tar archive and Ed25519 signature
+# code rather than rewriting it: same bytes, same keys.
+catalyst-appkg = { workspace = true }

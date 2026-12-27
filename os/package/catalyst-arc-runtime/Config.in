@@ -1,0 +1,14 @@
+config BR2_PACKAGE_CATALYST_ARC_RUNTIME
+	bool "catalyst-arc-runtime"
+	depends on BR2_PACKAGE_LIBGPIOD_TOOLS
+	help
+	  The Catalyst Arc program-package runtime: the `arc` command that
+	  unpacks a `.arc` package (a gzipped tar of a `manifest` and a
+	  `main.arc` script) and runs it against the board. The script
+	  language is a small, line-oriented set of verbs -- SET, PRINT,
+	  SLEEP, GPIO, GPIORD, SENSOR, CANSEND, LABEL, GOTO, LOOP, IF,
+	  ELSE, END, STOP -- so a robot program can be written without a
+	  toolchain on the board.
+
+	  The runtime is C over musl; GPIO goes through libgpiod's tools,
+	  sensors through IIO sysfs, and CAN through socketcan.

@@ -12,6 +12,16 @@ members = [
     # Apps for the catalogue: the kit they are written with, the package
     # format and its tool, and the apps themselves.
     "crates/kit", "crates/appkg", "catalogue/hello", "catalogue/sudoku", "catalogue/battleship", "catalogue/typing", "catalogue/orbits",
+    # Catalyst Arc (the RK3506G2 robot co-processor): sensor, CAN, vision and
+    # program-runtime crates. None of these are built into the OS image (the
+    # Arc is a headless Buildroot system); they are the robot-facing libraries.
+    "crates/flow-sensor",
+    "crates/arc-can",
+    "crates/catalyst-nt",
+    "crates/imu-fusion",
+    "crates/ghost-replay",
+    "crates/neon-dsp",
+    "crates/arc-runtime",
 ]
 
 [workspace.package]
@@ -32,6 +42,12 @@ catalyst-claude-bridge = { path = "crates/claude-bridge" }
 speech = { path = "crates/speech" }
 audiofx = { path = "crates/audiofx" }
 aap = { path = "crates/aap" }
+arc-can = { path = "crates/arc-can" }
+catalyst-nt = { path = "crates/catalyst-nt" }
+imu-fusion = { path = "crates/imu-fusion" }
+ghost-replay = { path = "crates/ghost-replay" }
+neon-dsp = { path = "crates/neon-dsp" }
+catalyst-arc-runtime = { path = "crates/arc-runtime" }
 
 # The device build: small, fast, no unwinding tables.
 [profile.release]

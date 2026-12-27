@@ -85,6 +85,43 @@
 			default-state = "on";
 		};
 	};
+
+	/*
+	 * The Cortex-M0 real-time core. Rockchip does not drive the M0 through
+	 * remoteproc (there is no remoteproc driver for it); it uses its own AMP
+	 * framework. The "rockchip,amp" driver
+	 * (drivers/soc/rockchip/rockchip_amp.c) turns on the M0's clock domain
+	 * and the interrupt mux (INTMUX) that feeds the M0's NVIC. The M0 then
+	 * talks to Linux over rpmsg, below, through the mailbox.
+	 *
+	 * The M0's firmware is NOT loaded by Linux here: it lives in the M0's
+	 * code SRAM at 0xfff80000 (see mcu@fff80000 in reserved-memory) and is
+	 * put there and released by U-Boot or a loader; this driver only
+	 * supplies its clocks. No UART4 console: its RM_IO27/28 pins are SPI1
+	 * MOSI/MISO on this board.
+	 */
+	rockchip_amp: rockchip-amp {
+		compatible = "rockchip,amp";
+		clocks = <&cru HCLK_M0>, <&cru STCLK_M0>, <&cru PCLK_INTMUX>;
+		status = "okay";
+	};
+
+	/*
+	 * rpmsg over the mailbox: the AP reads the M0's messages from mailbox0
+	 * and writes its own into mailbox3 (Rockchip's convention for the M0:
+	 * the MCU owns mailbox3, link-id 0x03). The two vrings live in the
+	 * rpmsg@7c00000 carve-out, message buffers in rpmsg-dma@7c20000.
+	 */
+	rpmsg: rpmsg@7c00000 {
+		compatible = "rockchip,rpmsg";
+		mbox-names = "rpmsg-rx", "rpmsg-tx";
+		mboxes = <&mailbox0 0 &mailbox3 0>;
+		rockchip,vdev-nums = <1>;
+		rockchip,link-id = <0x03>;
+		reg = <0x07c00000 0x20000>;
+		memory-region = <&rpmsg_dma_reserved>;
+		status = "okay";
+	};
 };
 
 /*
@@ -349,3 +386,54 @@
 		};
 	};
 };
+
+/*
+ * The M0's share of memory, carved out of the top of the 128 MiB DDR:
+ * rpmsg@7c00000 holds the two rpmsg vrings (128 KiB, no-map); rpmsg-dma@7c20000
+ * is the DMA pool for rpmsg message buffers; mcu@fff80000 is the M0's own code
+ * SRAM (a fixed SoC address, not DDR; no-map just documents that Linux must
+ * never touch it).
+ */
+&reserved_memory {
+	rpmsg_reserved: rpmsg@7c00000 {
+		reg = <0x07c00000 0x20000>;
+		no-map;
+	};
+
+	rpmsg_dma_reserved: rpmsg-dma@7c20000 {
+		compatible = "shared-dma-pool";
+		reg = <0x07c20000 0x40000>;
+		no-map;
+	};
+
+	mcu_reserved: mcu@fff80000 {
+		reg = <0xfff80000 0xc000>;
+		no-map;
+	};
+};
+
+/* Mailboxes 0 and 3: the AP side of the rpmsg link to the M0. */
+&mailbox0 {
+	rockchip,txpoll-period-ms = <1>;
+	status = "okay";
+};
+
+&mailbox3 {
+	rockchip,txpoll-period-ms = <1>;
+	status = "okay";
+};
+
+/*
+ * The hardware crypto engine (crypto-v4) at 0xff700000 and the true random
+ * number generator at 0xff710000. The Cortex-A7 has no AES/SHA instructions,
+ * so these give userspace real hardware acceleration through the AF_ALG
+ * socket interface (and feed the kernel's own entropy pool through /dev/hwrng).
+ */
+&crypto {
+	status = "okay";
+};
+
+&rng {
+	status = "okay";
+};
+
