@@ -23,6 +23,7 @@ The Catalyst Arc ready for the robot: CAN up from power on, Catalyst Ghost and r
 
 ### Fixed
 - The image builds again: the SPI kernel patch could not be applied.
+- USB Ethernet adapters on the USB-A port work: their drivers were left out of the kernel.
 - The older C `arc` command is gone; it did not compile, and its loops, conditions and CAN ids did not work.
 
 ## 1.6.1
