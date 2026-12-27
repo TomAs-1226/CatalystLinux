@@ -10,6 +10,25 @@ A section starts `## <version>`, optionally `· <date>`. `### ` groups its
 lines; each line is a `- ` bullet, short and in plain words. Anything before
 the first section (this introduction) is not shown.
 
+## 1.7.0
+
+The Catalyst Arc ready for the robot: CAN up from power on, a robot program that starts itself, and its health on one screen.
+
+### Catalyst Arc
+- CAN is up from boot at 1 Mbit/s, the FRC bus's speed, and recovers by itself after a bus-off. `catalyst-can-set` changes the rate, turns on CAN FD or switches it off.
+- A robot program at `/data/catalyst/autorun.arc` starts at power on, once CAN is up. It is checked first, so one with mistakes is reported in the log and not run.
+- `catalyst-status` shows the board's health on one screen: version, temperature, memory, network, the CAN bus and its errors, the IMU and the M0. `catalyst-status can` gives one line, for the robot's code to read over SSH.
+- The example program comes on the card: `arc run /usr/share/catalyst-arc/examples/blink-and-report.arc`.
+- `arc check` finds a stray END, an unknown verb or a GOTO to nowhere before anything runs. `ADD` adds to a register. `SENSOR` reads the gyro, VBAT and AIN as well.
+- The hardware crypto engine now has its driver (it was set for another chip's), and programs can use it.
+
+### Fixed
+- The image builds again: the SPI kernel patch could not be applied, and the `arc` command did not compile.
+- `LOOP` ran its body twice, then stopped with an error. An `IF` that was true ran its `ELSE` too, and one that was false with no `ELSE` broke the loop around it.
+- `CANSEND` takes its id in hex, as the example writes it, and sends 29-bit ids as 29-bit. It refused the example's id before.
+- `GPIO`, `GPIORD`, `SENSOR` and the status LED reach the board's lines, the IMU and the LED: each looked in the wrong place before.
+- A package whose name has a space or a quote in it runs, and its unpacked copy is removed afterwards.
+
 ## 1.6.1
 
 A safer bridge to the robot.
