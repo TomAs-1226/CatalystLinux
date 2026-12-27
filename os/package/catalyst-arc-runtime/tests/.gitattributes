@@ -1,0 +1,2 @@
+# crlf.arc is a script saved on Windows, with \r\n line ends, on purpose.
+cases/crlf.arc -text
