@@ -1,0 +1,5 @@
+SET i 0
+LABEL top
+LOOP 2
+  GOTO top
+END

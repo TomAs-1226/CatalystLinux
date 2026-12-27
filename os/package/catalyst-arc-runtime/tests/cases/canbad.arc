@@ -1,0 +1,2 @@
+CANSEND 123 1G
+PRINT "never"

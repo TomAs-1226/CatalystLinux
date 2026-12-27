@@ -1,0 +1,2 @@
+PRINT "dos"
+PRINT "line"
