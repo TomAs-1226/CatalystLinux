@@ -51,7 +51,7 @@ pub fn timer_delays_ms(state: State) -> (u32, u32) {
 pub fn warn_on(tick: u64, tick_ms: u64) -> bool {
     // 500ms cycle: 80ms on, 80ms off, 80ms on, 260ms off.
     let cycle = 500;
-    let pos = ((tick * tick_ms) % cycle) as u64;
+    let pos = (tick * tick_ms) % cycle;
     (pos < 80) || (160..240).contains(&pos)
 }
 

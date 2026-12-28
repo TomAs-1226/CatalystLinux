@@ -150,14 +150,14 @@ fn main() {
                 let (vx, vy, w) = fuser.velocity();
                 let _ = pub_.set(
                     "Demo/Velocity",
-                    Value::Array(vec![Value::Double(vx), Value::Double(vy), Value::Double(w)]),
+                    Value::DoubleArray(vec![vx, vy, w]),
                 );
                 let _ = pub_.set(
                     "Demo/Health",
-                    Value::Array(vec![
-                        Value::Double(fused.pos_sigma()),
-                        Value::Double(fused.heading_sigma_deg()),
-                        Value::Double(if fused.ok { 1.0 } else { 0.0 }),
+                    Value::DoubleArray(vec![
+                        fused.pos_sigma(),
+                        fused.heading_sigma_deg(),
+                        if fused.ok { 1.0 } else { 0.0 },
                     ]),
                 );
             }

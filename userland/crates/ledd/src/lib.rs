@@ -26,7 +26,7 @@ pub mod led;
 /// from cheap reads (thermal, cpufreq throttling, CAN link, IMU presence,
 /// whether the robot is actually driving) and feeds into the LED state
 /// machine.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Health {
     /// die temperature in millidegrees C (0 = unknown / not readable)
     pub temp_mc: i32,
@@ -38,18 +38,6 @@ pub struct Health {
     pub imu_present: bool,
     /// true when the robot reports it is driving / a mission is running
     pub driving: bool,
-}
-
-impl Default for Health {
-    fn default() -> Self {
-        Health {
-            temp_mc: 0,
-            throttled: false,
-            can_up: false,
-            imu_present: false,
-            driving: false,
-        }
-    }
 }
 
 /// The overall state the LED should express, derived from [`Health`].

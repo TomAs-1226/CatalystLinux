@@ -420,6 +420,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "catalyst-demo"
+version = "0.1.0"
+dependencies = [
+ "benchmark",
+ "catalyst-nt",
+ "imu-fusion",
+ "sensor-merge",
+]
+
+[[package]]
 name = "catalyst-flasher"
 version = "0.1.0"
 dependencies = [
@@ -465,6 +475,10 @@ dependencies = [
  "minifb",
  "png",
 ]
+
+[[package]]
+name = "catalyst-ledd"
+version = "0.1.0"
 
 [[package]]
 name = "catalyst-nt"

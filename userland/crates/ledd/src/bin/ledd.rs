@@ -16,6 +16,7 @@
 
 use std::fs;
 use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -112,15 +113,18 @@ fn read_health(root: &Path) -> Health {
 
 /// The LED device directory, resolved once.
 fn led_dir() -> Option<PathBuf> {
-    // Prefer the named led-status; fall back to any led.
-    let named = Path::new("/sys/class/leds/led-status");
-    if named.is_dir() {
-        return Some(named.to_path_buf());
-    }
-    if let Ok(rd) = fs::read_dir("/sys/class/leds") {
-        return rd.filter_map(|e| e.ok()).map(|e| e.path()).next();
-    }
-    None
+    // gpio-leds names the LED from its color and function: "red:status".
+    // Prefer anything ending in ":status"; fall back to the first LED.
+    let mut all: Vec<PathBuf> = fs::read_dir("/sys/class/leds")
+        .ok()?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .collect();
+    all.sort();
+    all.iter()
+        .find(|p| p.file_name().is_some_and(|n| n.to_string_lossy().ends_with(":status")))
+        .or_else(|| all.first())
+        .cloned()
 }
 
 fn write_led(path: &Path, value: &str) {
@@ -164,7 +168,11 @@ fn main() {
     let sock_path = run_dir.join("button.sock");
     let _ = fs::remove_file(&sock_path);
 
+    // Non-blocking, so waiting for a client never stalls the LED loop.
     let listener = UnixListener::bind(&sock_path).ok();
+    if let Some(l) = &listener {
+        let _ = l.set_nonblocking(true);
+    }
     let mut clients: Vec<UnixStream> = Vec::new();
 
     // Find the BOOT button input device (adc-keys -> KEY_PROG1, code 148).
@@ -173,9 +181,11 @@ fn main() {
     let mut decoder = Decoder::new(Timing::default());
     let mut last_state: Option<State> = None;
     let mut tick: u64 = 0;
+    let start = Instant::now();
 
     loop {
-        let now_ms = Instant::now().elapsed().as_millis() as u64;
+        // Milliseconds since the daemon started (monotonic), for the decoder.
+        let now_ms = start.elapsed().as_millis() as u64;
 
         // --- LED state ---
         let health = read_health(&root);
@@ -195,9 +205,15 @@ fn main() {
         }
 
         // --- Button ---
+        // adc-keys may probe after we start (or be unplugged by a driver
+        // reload): look again about once a second until it is there.
+        if input_dev.is_none() && tick.is_multiple_of(50) {
+            input_dev = find_button_device();
+        }
+        accept_clients(&listener, &mut clients);
         let down = read_button_down(&mut input_dev);
         for g in decoder.poll(down, now_ms) {
-            publish(&listener, &mut clients, &ev_file, g);
+            publish(&mut clients, &ev_file, g);
         }
 
         tick += 1;
@@ -208,26 +224,33 @@ fn main() {
 /// Locate the BOOT button as an `adc-keys` input device, or a generic key
 /// device. Returns an open handle plus the key code we watch.
 fn find_button_device() -> Option<InputDev> {
-    // On this kernel the adc-keys device shows up under /dev/input/event* with
-    // a name like "adc-keys". We scan for it; if absent, fall back to reading
-    // the SARADC channel directly is not possible without the iio trigger, so
-    // we simply report "no button" and keep running (LED still works).
-    let dir = Path::new("/dev/input");
-    if let Ok(rd) = fs::read_dir(dir) {
-        for e in rd.filter_map(|e| e.ok()) {
-            let p = e.path();
-            let name = p.file_name()?.to_string_lossy().to_string();
-            if name.starts_with("event") {
-                // Can't easily read the device name without ioctl; accept any
-                // event device and filter by key code at read time.
-                if let Ok(f) = fs::File::open(&p) {
-                    return Some(InputDev { file: f, down: false });
-                }
-            }
+    // The adc-keys driver names its input device "adc-keys"; sysfs gives each
+    // eventN's name without an ioctl. If it is absent we report "no button"
+    // and keep running (the LED still works); the caller looks again later.
+    let rd = fs::read_dir("/sys/class/input").ok()?;
+    for e in rd.filter_map(|e| e.ok()) {
+        let node = e.file_name().to_string_lossy().to_string();
+        if !node.starts_with("event") {
+            continue;
+        }
+        if read_line(&e.path().join("device/name")).as_deref() != Some("adc-keys") {
+            continue;
+        }
+        // O_NONBLOCK: a read with no pending event must return at once, or the
+        // LED loop would stop until someone pressed the button.
+        if let Ok(f) = fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(O_NONBLOCK)
+            .open(Path::new("/dev/input").join(&node))
+        {
+            return Some(InputDev { file: f, down: false });
         }
     }
     None
 }
+
+/// `O_NONBLOCK` on Linux for every architecture the Arc builds for.
+const O_NONBLOCK: i32 = 0o4000;
 
 /// Minimal evdev reader: open the device, return whether KEY_PROG1 (148) is
 /// currently down. This is deliberately simple; a full evdev parser lives in
@@ -238,33 +261,46 @@ struct InputDev {
     down: bool,
 }
 
-/// `struct input_event` layout on Linux (all fields are `u32` on armv7, with
-/// 8 bytes of padding after `value`). We only need `type`, `code`, `value`.
 const EV_KEY: u16 = 0x01;
 const KEY_PROG1: u16 = 148;
 
+/// Size of the kernel's `struct input_event`: a timestamp of two
+/// `__kernel_ulong_t` (4 bytes each on armv7, 8 on a 64-bit kernel), then
+/// type (u16), code (u16) and value (i32). 16 bytes on the Arc, 24 on x86-64.
+const EVENT_SIZE: usize = 2 * std::mem::size_of::<usize>() + 8;
+
+/// Decode one `input_event` into (type, code, value). `ev` is EVENT_SIZE long.
+fn decode_event(ev: &[u8]) -> (u16, u16, i32) {
+    let o = EVENT_SIZE - 8;
+    (
+        u16::from_le_bytes([ev[o], ev[o + 1]]),
+        u16::from_le_bytes([ev[o + 2], ev[o + 3]]),
+        i32::from_le_bytes([ev[o + 4], ev[o + 5], ev[o + 6], ev[o + 7]]),
+    )
+}
+
 /// Read pending evdev events and return the current KEY_PROG1 down state.
-/// `input_event` is 24 bytes: timeval(8) + type(u16) + code(u16) + value(i32).
+/// If the device has gone away it is dropped, and the caller finds it again.
 fn read_button_down(dev: &mut Option<InputDev>) -> bool {
     let d = match dev.as_mut() {
         Some(d) => d,
         None => return false,
     };
-    let mut buf = [0u8; 24 * 8];
+    let mut buf = [0u8; EVENT_SIZE * 16];
     loop {
         let n = match d.file.read(&mut buf) {
+            Ok(0) => break,
             Ok(n) => n,
-            Err(_) => break, // e.g. EAGAIN on a nonblocking fd
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(_) => {
+                // ENODEV and the like: the device is gone.
+                *dev = None;
+                return false;
+            }
         };
-        if n == 0 {
-            break;
-        }
-        let events = n / 24;
-        for i in 0..events {
-            let ev = &buf[i * 24..(i + 1) * 24];
-            let ty = u16::from_le_bytes([ev[8], ev[9]]);
-            let code = u16::from_le_bytes([ev[10], ev[11]]);
-            let value = i32::from_le_bytes([ev[12], ev[13], ev[14], ev[15]]);
+        let (events, _) = buf[..n].as_chunks::<EVENT_SIZE>();
+        for ev in events {
+            let (ty, code, value) = decode_event(ev);
             if ty == EV_KEY && code == KEY_PROG1 {
                 d.down = value != 0; // 1 = down, 0 = up, 2 = repeat
             }
@@ -273,9 +309,19 @@ fn read_button_down(dev: &mut Option<InputDev>) -> bool {
     d.down
 }
 
+/// Take any clients waiting on the socket (non-blocking).
+fn accept_clients(listener: &Option<UnixListener>, clients: &mut Vec<UnixStream>) {
+    if let Some(l) = listener {
+        while let Ok((s, _)) = l.accept() {
+            // A client that stops reading must not stall the daemon.
+            let _ = s.set_nonblocking(true);
+            clients.push(s);
+        }
+    }
+}
+
 /// Publish a gesture to the JSON-lines file and all connected Unix clients.
 fn publish(
-    listener: &Option<UnixListener>,
     clients: &mut Vec<UnixStream>,
     ev_file: &Path,
     g: Gesture,
@@ -293,12 +339,6 @@ fn publish(
     if let Ok(mut f) = fs::OpenOptions::new().append(true).create(true).open(ev_file) {
         let _ = f.write_all(line.as_bytes());
     }
-    // Accept new clients.
-    if let Some(l) = listener {
-        if let Ok((s, _)) = l.accept() {
-            clients.push(s);
-        }
-    }
     // Write to clients, dropping dead ones.
     clients.retain_mut(|c| c.write_all(line.as_bytes()).is_ok());
 }
@@ -309,4 +349,28 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn event_size_matches_the_kernel_struct() {
+        // 16 bytes on a 32-bit kernel (the Arc), 24 on a 64-bit one.
+        #[cfg(target_pointer_width = "32")]
+        assert_eq!(EVENT_SIZE, 16);
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(EVENT_SIZE, 24);
+    }
+
+    #[test]
+    fn decodes_a_key_event() {
+        let mut ev = vec![0u8; EVENT_SIZE];
+        let o = EVENT_SIZE - 8;
+        ev[o..o + 2].copy_from_slice(&EV_KEY.to_le_bytes());
+        ev[o + 2..o + 4].copy_from_slice(&KEY_PROG1.to_le_bytes());
+        ev[o + 4..o + 8].copy_from_slice(&1i32.to_le_bytes());
+        assert_eq!(decode_event(&ev), (EV_KEY, KEY_PROG1, 1));
+    }
 }

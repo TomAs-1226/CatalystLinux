@@ -5,7 +5,8 @@
 //! timing only (so a consumer can map each freely):
 //!
 //! - [`Gesture::Press`]: a single short press-and-release
-//! - [`Gesture::DoublePress`]: two presses within `double_window_ms`
+//! - [`Gesture::DoublePress`]: a second press that starts within
+//!   `double_window_ms` of the first release
 //! - [`Gesture::LongPress`]: held beyond `long_ms`
 //!
 //! The [`Decoder`] is fed `down`/`up` transitions with a monotonically
@@ -70,7 +71,9 @@ impl Decoder {
         let mut out = Vec::new();
 
         // First: flush a pending single-press if its double window has lapsed.
-        if let Some(released) = self.pending_release {
+        // Not while the button is down: a second press that started inside
+        // the window decides it on release (double) or by being held (long).
+        if let (Some(released), None, false) = (self.pending_release, self.down_at, down) {
             if now_ms.saturating_sub(released) > self.timing.double_window_ms {
                 self.pending_release = None;
                 out.push(Gesture::Press);
@@ -80,6 +83,15 @@ impl Decoder {
         match (self.down_at, down) {
             // Rising edge: press just started.
             (None, true) => {
+                // A press that starts after the window ends the earlier one
+                // as a single; one that starts inside it is a double candidate
+                // (decided on release, or cancelled by holding it long).
+                if let Some(released) = self.pending_release {
+                    if now_ms.saturating_sub(released) > self.timing.double_window_ms {
+                        self.pending_release = None;
+                        out.push(Gesture::Press);
+                    }
+                }
                 self.down_at = Some(now_ms);
                 self.long_reported = false;
             }
@@ -87,23 +99,16 @@ impl Decoder {
             // Falling edge: press just ended.
             (Some(start), false) => {
                 self.down_at = None;
+                let _ = start;
                 if !self.long_reported {
-                    if let Some(released) = self.pending_release {
-                        // second release within the window -> double press
-                        if now_ms.saturating_sub(released) <= self.timing.double_window_ms {
-                            self.pending_release = None;
-                            out.push(Gesture::DoublePress);
-                        } else {
-                            // too slow: flush the first as a single, re-arm
-                            out.push(Gesture::Press);
-                            self.pending_release = Some(now_ms);
-                        }
+                    if self.pending_release.take().is_some() {
+                        // this press started inside the window: a double
+                        out.push(Gesture::DoublePress);
                     } else {
                         // first release: arm for a possible double
                         self.pending_release = Some(now_ms);
                     }
                 }
-                let _ = start;
             }
 
             // Held: check for long press.
@@ -137,10 +142,11 @@ mod tests {
         d.poll(true, 0);
         d.poll(false, 100);
         // nothing yet — waiting to see if a double follows
-        assert!(d.poll(true, 200).is_empty());
-        assert!(d.poll(false, 300).is_empty());
+        assert!(d.poll(false, 200).is_empty());
+        assert!(d.poll(false, 500).is_empty());
         // window (400ms) lapses after the release at 100ms
         assert_eq!(d.poll(false, 510), vec![Gesture::Press]);
+        assert!(d.poll(false, 900).is_empty());
     }
 
     #[test]
@@ -172,6 +178,20 @@ mod tests {
         // release and wait: no spurious single
         d.poll(false, 1200);
         assert!(d.poll(false, 2000).is_empty());
+    }
+
+    #[test]
+    fn second_press_held_past_the_window_is_not_a_single() {
+        let mut d = dec();
+        d.poll(true, 0);
+        d.poll(false, 100); // armed single
+        d.poll(true, 300); // second press inside the window
+        // still held after the window would have lapsed: no early single
+        assert!(d.poll(true, 600).is_empty());
+        // released before the long threshold: the second press started
+        // inside the window, so the pair is a double
+        assert_eq!(d.poll(false, 700), vec![Gesture::DoublePress]);
+        assert!(d.poll(false, 1500).is_empty());
     }
 
     #[test]
