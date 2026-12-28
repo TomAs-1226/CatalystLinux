@@ -2,265 +2,445 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Catalyst Arc — 机器人监控仪表盘</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self' ws: wss:; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<meta name="color-scheme" content="dark">
+<title>Catalyst Arc — 系统状态</title>
 <!--
   Served by telemetryd on the Arc (port 5805, path /) and compiled into its
   binary. Self-contained on purpose: a robot network has no internet, so
-  nothing is loaded from anywhere else (the charts are drawn on <canvas>
-  below). Everything from the board goes into the page as text
-  (textContent), never as markup. Message format: docs/telemetry/数据契约.md.
+  nothing is loaded from anywhere else (sparklines are drawn on <canvas>).
+  Everything from the board goes into the page as text (textContent), never
+  as markup. Message format: docs/telemetry/数据契约.md.
   Opened as a file, or with ?sim, it shows simulated data, clearly marked;
   it never switches to simulated data on its own.
+  Style: Bezel (Thomas's house style) — colours from bezel_tokens (dark),
+  springs from Detent presets as CSS linear() curves. The status island is
+  drawn as Bezel's calm (solid, rimmed) glass: no WebGL in a page this small.
 -->
 <style>
   :root {
-    --bg: #0a0e14; --panel: #121822; --panel2: #161e2a; --line: #232d3b;
-    --text: #d7e0ea; --muted: #7b8794; --accent: #22d3ee; --accent2: #a78bfa;
-    --good: #34d399; --warn: #fbbf24; --bad: #f87171; --info: #60a5fa;
-    --mono: "SFMono-Regular", "JetBrains Mono", Consolas, "Courier New", monospace;
+    --ground:#0b0c0e; --s1:#16181b; --s2:#1f2226; --s3:#2a2e33; --meter:#24272c;
+    --ink:#eef0f2; --dim:#9aa1a8; --faint:#5d646b;
+    --signal:#ff5b1f; --on-signal:#1a0a02; --ice:#cfe0ee; --on-ice:#0e2233;
+    --amber:#f4c542; --amber-c:#3b3218;
+    --sans:"Google Sans Flex","Google Sans","Roboto Flex",system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    --code:"Google Sans Code","Roboto Mono",ui-monospace,"SFMono-Regular",Consolas,monospace;
+    /* Detent springs as CSS curves (css_easing, tolerance 0.01) */
+    --crit:linear(0,.0193 2.2%,.0809 4.9%,.4649 16.4%,.6407 22.8%,.7726 29.5%,.8662 36.8%,.9337 46%,.9739 57.7%,1);
+    --snap:linear(0,.023 2.5%,.0953 5.5%,.5178 17.4%,.7 23.6%,.8298 29.8%,.9186 36.5%,.9738 44.3%,1.0008 54.2%,1);
+    --t-hold:.218s var(--snap);   /* apple-swiftui-interactive-spring */
+    --t-release:.729s var(--snap);/* apple-swiftui-snappy */
+    --t-smooth:.761s var(--crit); /* apple-swiftui-smooth */
+    --t-settle:.609s var(--crit); /* apple-wwdc18-pip */
+    --t-effect:.239s var(--crit); /* m3-default-effects */
+    --t-layer:.155s var(--crit);  /* m3-fast-effects */
+    --r:28px; --pad:20px; --gap:14px;
   }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { background: var(--bg); color: var(--text); font-family: -apple-system, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 13px; line-height: 1.5; padding: 16px; }
-  header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 16px; }
-  .brand { display: flex; align-items: center; gap: 12px; }
-  .logo { width: 34px; height: 34px; border-radius: 8px; background: linear-gradient(135deg, var(--accent), var(--accent2)); display: flex; align-items: center; justify-content: center; font-weight: 700; color: #06121a; font-size: 16px; }
-  h1 { font-size: 17px; font-weight: 600; }
-  .sub { color: var(--muted); font-size: 12px; }
-  .conn { display: flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 999px; font-size: 12px; background: var(--panel2); border: 1px solid var(--line); }
-  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--bad); }
-  .dot.ok { background: var(--good); } .dot.sim { background: var(--warn); } .dot.wait { background: var(--muted); }
-  .btn { background: var(--panel2); color: var(--text); border: 1px solid var(--line); border-radius: 8px; padding: 7px 14px; font-size: 12px; cursor: pointer; }
-  .btn:hover:enabled { border-color: var(--accent); color: var(--accent); }
-  .btn:disabled { opacity: .45; cursor: not-allowed; }
-  .btn.primary { background: var(--accent); color: #06121a; border-color: var(--accent); font-weight: 600; }
-  .simbar { display: none; background: rgba(251,191,36,.15); color: var(--warn); border: 1px solid var(--warn); border-radius: 8px; padding: 8px 12px; margin-bottom: 12px; font-weight: 600; }
-  body.sim .simbar { display: block; }
-  .grid { display: grid; gap: 12px; }
-  .metrics { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); margin-bottom: 12px; }
-  .metric { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; }
-  .metric .label { color: var(--muted); font-size: 11px; margin-bottom: 6px; }
-  .metric .value { font-size: 22px; font-weight: 600; font-family: var(--mono); }
-  .metric .unit { font-size: 12px; color: var(--muted); margin-left: 4px; }
-  .metric .hint { font-size: 11px; color: var(--muted); margin-top: 4px; }
-  .cols { grid-template-columns: 1fr 1fr; }
-  @media (max-width: 900px) { .cols { grid-template-columns: 1fr; } }
-  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
-  .panel h2 { font-size: 13px; font-weight: 600; color: var(--muted); margin-bottom: 10px; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-  .tag { font-size: 11px; font-weight: 500; padding: 2px 8px; border-radius: 6px; background: var(--panel2); color: var(--accent); }
-  .note { color: var(--muted); font-size: 11px; margin-top: 6px; }
-  canvas { display: block; width: 100%; height: 220px; }
-  table { width: 100%; border-collapse: collapse; font-size: 12px; }
-  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); }
-  th { color: var(--muted); font-weight: 500; font-size: 11px; }
-  td.mono { font-family: var(--mono); }
-  .badge { padding: 2px 7px; border-radius: 6px; font-size: 11px; margin-right: 4px; }
-  .badge.ok { background: rgba(52,211,153,.15); color: var(--good); }
-  .badge.warn { background: rgba(251,191,36,.15); color: var(--warn); }
-  .badge.bad { background: rgba(248,113,113,.15); color: var(--bad); }
-  .alerts { max-height: 200px; overflow-y: auto; }
-  .alert-row { display: flex; gap: 8px; padding: 6px 0; border-bottom: 1px solid var(--line); font-size: 12px; }
-  .alert-row .sev { font-family: var(--mono); width: 46px; flex-shrink: 0; }
-  .alert-row .time, .alert-row .src { color: var(--muted); font-family: var(--mono); flex-shrink: 0; }
-  .sev.info { color: var(--info); } .sev.warn { color: var(--warn); } .sev.error { color: var(--bad); }
-  .bench-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
-  .bench-item { background: var(--panel2); border-radius: 8px; padding: 10px 12px; }
-  .bench-item .name { color: var(--muted); font-size: 11px; font-family: var(--mono); }
-  .bench-item .val { font-size: 20px; font-weight: 600; font-family: var(--mono); margin: 4px 0 2px; }
-  .bench-item .note { margin-top: 0; }
-  .empty { color: var(--muted); text-align: center; padding: 30px 0; font-size: 12px; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { background:var(--ground); color:var(--ink); font:15px/1.45 var(--sans); padding:20px clamp(14px,3vw,32px) 40px; font-variant-numeric:tabular-nums; -webkit-tap-highlight-color:transparent; }
+  .lbl, h2, .chip, .btn, .mono { font-family:var(--code); text-transform:lowercase; letter-spacing:.01em; }
+  .mono { text-transform:none; }
+  header { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:14px; margin-bottom:var(--gap); }
+  h1 { font-size:26px; font-weight:600; letter-spacing:-.01em; }
+  .sub { color:var(--dim); font-size:13px; font-family:var(--code); }
+  .row { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+  .simbar { display:none; margin-bottom:var(--gap); padding:12px 20px; border-radius:999px; background:var(--amber-c); color:var(--amber); font-family:var(--code); font-size:14px; }
+  body.sim .simbar { display:block; }
+
+  /* chips: status badges, capsules (radius = half height) */
+  .chip { display:inline-flex; align-items:center; gap:7px; height:32px; padding:0 13px 0 11px; border-radius:16px; background:var(--s2); color:var(--dim); font-size:13px; white-space:nowrap; transition:background-color var(--t-effect), color var(--t-effect), box-shadow var(--t-effect); }
+  .chip::before { content:""; width:8px; height:8px; border-radius:4px; background:currentColor; opacity:.9; }
+  .chip.ok { background:var(--ice); color:var(--on-ice); }
+  .chip.warn { background:var(--amber-c); color:var(--amber); }
+  .chip.fault { background:var(--s1); color:var(--ink); box-shadow:inset 0 0 0 1.5px var(--signal); }
+  .chip.fault::before { background:var(--signal); }
+  .chip.off { color:var(--dim); background:var(--s1); }
+
+  /* buttons: tonal capsules with a Bezel state layer from the touch point */
+  .btn { position:relative; overflow:hidden; height:48px; padding:0 24px; border:0; border-radius:24px; background:var(--s2); color:var(--ink); font-size:15px; cursor:pointer; transition:border-radius var(--t-release), background-color var(--t-effect), color var(--t-effect); }
+  .btn::after { content:""; position:absolute; inset:0; pointer-events:none; opacity:0; background:radial-gradient(circle at var(--px,50%) var(--py,50%), rgba(255,255,255,1) 0, rgba(255,255,255,.6) 80px); transition:opacity var(--t-effect); }
+  .btn:hover:enabled::after { opacity:.06; }
+  .btn.held { border-radius:16.8px; transition:border-radius var(--t-hold); }
+  .btn.held::after { opacity:.12; transition:opacity var(--t-layer); }
+  .btn:disabled { color:var(--faint); cursor:not-allowed; }
+  .btn:focus-visible { outline:3px solid var(--signal); outline-offset:3px; }
+
+  /* overall health */
+  .health { display:grid; grid-template-columns:auto 1fr; gap:14px 22px; align-items:center; padding:var(--pad) 24px; border-radius:var(--r); background:var(--s1); margin-bottom:28px; }
+  .orb { min-width:150px; height:72px; padding:0 26px; border-radius:36px; display:flex; align-items:center; justify-content:center; gap:10px; font-size:30px; font-weight:650; background:var(--s2); color:var(--dim); transition:background-color var(--t-effect), color var(--t-effect); }
+  .orb.ok { background:var(--ice); color:var(--on-ice); }
+  .orb.warn { background:var(--amber-c); color:var(--amber); }
+  .orb.fault { background:var(--signal); color:var(--on-signal); }
+  .why { color:var(--dim); font-size:14px; margin-top:6px; }
+  @media (max-width:560px){ .health { grid-template-columns:1fr; } .orb { justify-self:start; } }
+
+  /* sections and tiles */
+  section { margin-bottom:28px; }
+  h2 { font-size:14px; font-weight:500; color:var(--dim); margin:0 4px 10px; display:flex; justify-content:space-between; gap:10px; }
+  .grid { display:grid; gap:var(--gap); grid-template-columns:repeat(auto-fill,minmax(230px,1fr)); grid-auto-flow:dense; }
+  .wide { grid-column:span 2; } .full { grid-column:1/-1; }
+  @media (max-width:600px){ .wide, .full { grid-column:auto; } .grid { grid-template-columns:1fr; } }
+  .tile { background:var(--s1); border-radius:var(--r); padding:var(--pad); min-width:0; display:flex; flex-direction:column; gap:6px; }
+  .tile .lbl { color:var(--dim); font-size:13px; display:flex; justify-content:space-between; gap:8px; align-items:center; }
+  .big { font-size:46px; font-weight:600; line-height:1.05; letter-spacing:-.02em; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .big small, .trio small { font-size:16px; font-weight:400; color:var(--dim); margin-left:4px; letter-spacing:0; }
+  .big.hot { color:var(--signal); } .big.warm { color:var(--amber); }
+  .line { color:var(--dim); font-size:14px; overflow-wrap:anywhere; }
+  .trio { display:grid; grid-template-columns:repeat(3,1fr); gap:8px; }
+  .trio > div { background:var(--s2); border-radius:8px; padding:10px 12px; min-width:0; }
+  .trio .k { color:var(--dim); font:12px var(--code); }
+  .trio .v { font-size:24px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .kv { display:grid; grid-template-columns:repeat(auto-fill,minmax(140px,1fr)); gap:8px; }
+  .kv > div { background:var(--s2); border-radius:8px; padding:10px 12px; min-width:0; }
+  .kv .k { color:var(--dim); font:12px var(--code); }
+  .kv .v { font-size:16px; overflow-wrap:anywhere; }
+
+  /* meter: capsule track, fill clipped by it with small inner corners */
+  .meter { height:14px; border-radius:7px; background:var(--meter); overflow:hidden; margin-top:4px; }
+  .meter > i { display:block; height:100%; width:calc(var(--v,0) * 100% + 20px); margin-left:-20px; border-radius:0 6px 6px 0; background:var(--ice); transition:width var(--t-settle), background-color var(--t-effect); }
+  .meter.warn > i { background:var(--amber); } .meter.fault > i { background:var(--signal); }
+  canvas { display:block; width:100%; height:56px; margin-top:auto; }
+  canvas.trail { height:170px; border-radius:8px; background:var(--s2); }
+
+  /* CAN devices and events */
+  table { width:100%; border-collapse:collapse; font-size:14px; }
+  th { text-align:left; color:var(--dim); font:500 12px var(--code); padding:4px 8px 8px; }
+  td { padding:9px 8px; border-top:1px solid var(--s2); vertical-align:middle; }
+  td.mono { font-family:var(--code); white-space:nowrap; }
+  td .chip { height:26px; font-size:12px; border-radius:13px; padding:0 10px 0 9px; }
+  .scroll { overflow-x:auto; }
+  .events { max-height:280px; overflow-y:auto; display:flex; flex-direction:column; gap:6px; }
+  .ev { display:grid; grid-template-columns:auto auto 1fr; gap:4px 12px; align-items:baseline; padding:10px 12px; border-radius:8px; background:var(--s2); font-size:14px; }
+  .ev .t { color:var(--dim); font:12px var(--code); }
+  .ev .d { grid-column:1/-1; color:var(--dim); font:12px var(--code); overflow-wrap:anywhere; }
+  .empty { color:var(--dim); font-size:14px; padding:18px 4px; }
+
+  /* benchmark results */
+  .bench { display:grid; gap:10px; grid-template-columns:repeat(auto-fill,minmax(210px,1fr)); }
+  .bres { background:var(--s2); border-radius:8px; padding:12px 14px; display:flex; flex-direction:column; gap:2px; }
+  .bres .n { color:var(--dim); font:12px var(--code); }
+  .bres .v { font-size:30px; font-weight:600; }
+  .bres .v small { font-size:14px; color:var(--dim); font-weight:400; margin-left:4px; }
+  .bres .note { color:var(--dim); font-size:12px; overflow-wrap:anywhere; }
+
+  /* top island: Bezel calm glass (solid with a 1 px rim), grows from a drop */
+  .island { position:fixed; top:14px; left:50%; z-index:9; max-width:min(92vw,560px); min-height:52px; padding:0 22px; border-radius:26px; display:flex; align-items:center; gap:10px; background:var(--s2); box-shadow:inset 0 0 0 1px rgba(238,240,242,.14), 0 10px 30px rgba(0,0,0,.45); font:14px var(--code); color:var(--ink); transform:translate(-50%,-8px) scale(.58); opacity:0; pointer-events:none; transition:transform var(--t-smooth), opacity var(--t-effect) .24s; }
+  .island.show { transform:translate(-50%,0) scale(1); opacity:1; transition:transform var(--t-release), opacity var(--t-layer); }
+  .island i { width:10px; height:10px; border-radius:5px; background:var(--ice); flex:none; }
+  .island.warn i { background:var(--amber); } .island.error i { background:var(--signal); }
+  .island span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+
+  @media (max-width:600px){ :root { --r:24px; --pad:16px; } .big { font-size:40px; } h1 { font-size:22px; } }
+  @media (prefers-reduced-motion:reduce){
+    *, *::before, *::after { transition-duration:.01s !important; }
+    .island, .island.show { transform:translate(-50%,0); }
+  }
 </style>
 </head>
 <body>
 
+<div class="island" id="island" role="status" aria-live="polite"><i></i><span id="islandText"></span></div>
+
 <header>
-  <div class="brand">
-    <div class="logo">CA</div>
-    <div>
-      <h1>Catalyst Arc 监控仪表盘</h1>
-      <div class="sub" id="boardInfo">等待连接…</div>
-    </div>
+  <div>
+    <h1 id="title">Catalyst Arc</h1>
+    <div class="sub" id="boardInfo">等待连接…</div>
   </div>
-  <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
-    <div class="conn"><span class="dot wait" id="connDot"></span><span id="connText">未连接</span></div>
-    <button class="btn" id="btnSim">模拟数据</button>
-    <button class="btn primary" id="btnBench" disabled title="连接后可用">跑 Benchmark</button>
+  <div class="row">
+    <span class="chip off" id="connChip">未连接</span>
+    <button class="btn" id="btnSim" type="button">模拟数据</button>
   </div>
 </header>
 
 <div class="simbar">模拟数据：以下数字都是假的，不来自任何板子。</div>
 
-<div class="grid metrics" id="metrics"></div>
-
-<div class="grid cols">
-  <div class="panel">
-    <h2>位姿轨迹 <span class="tag" id="poseTag">--</span></h2>
-    <canvas id="poseChart" role="img" aria-label="位姿轨迹"></canvas>
-    <div class="note">telemetryd 自己的融合（只有 IMU/光流，没有 AprilTag），不是 Ghost 的位姿；未定位时轨迹只是积分漂移。</div>
-  </div>
-  <div class="panel">
-    <h2>IMU <span class="tag" id="imuTag">--</span></h2>
-    <canvas id="imuChart" role="img" aria-label="IMU 加速度与陀螺仪"></canvas>
-    <div class="note">芯片坐标系：accel x/y/z (m/s²)，gyro z (rad/s)。</div>
-  </div>
-  <div class="panel">
-    <h2>CAN 总线负载 <span class="tag" id="canTag">--</span></h2>
-    <canvas id="canChart" role="img" aria-label="CAN 总线负载"></canvas>
-  </div>
-  <div class="panel">
-    <h2>系统 <span class="tag" id="sysTag">A7</span></h2>
-    <canvas id="sysChart" role="img" aria-label="CPU、内存、温度"></canvas>
-    <div class="note">cpu %、mem %、SoC 温度 °C。</div>
+<div class="health">
+  <div class="orb" id="orb">--</div>
+  <div>
+    <div class="row" id="badges"></div>
+    <div class="why" id="why">等待第一帧…</div>
   </div>
 </div>
 
-<div class="grid cols" style="margin-top:12px;">
-  <div class="panel">
-    <h2>CAN 设备 <span class="tag" id="canDevCount">0</span></h2>
-    <div id="canTableWrap"><div class="empty">等待 CAN 数据…</div></div>
+<section>
+  <h2><span>system · 系统</span><span id="sysTag"></span></h2>
+  <div class="grid">
+    <div class="tile"><div class="lbl">cpu 频率</div><div class="big" id="vFreq">--</div><div class="line" id="vCpuName">--</div></div>
+    <div class="tile"><div class="lbl">开机时长</div><div class="big" id="vUptime">--</div><div class="line" id="vOs">--</div></div>
+    <div class="tile full"><div class="lbl">板子</div><div class="kv" id="vBoard"></div></div>
   </div>
-  <div class="panel">
-    <h2>告警日志</h2>
-    <div class="alerts" id="alerts"><div class="empty">暂无告警</div></div>
-  </div>
-</div>
+</section>
 
-<div class="panel" style="margin-top:12px;">
-  <h2>性能 Benchmark <span class="tag" id="benchTag">--</span></h2>
-  <div class="bench-grid" id="benchGrid"><div class="empty">连接后点击右上角「跑 Benchmark」（板上默认关闭）</div></div>
-</div>
+<section>
+  <h2><span>resources · 资源</span><span id="resTag"></span></h2>
+  <div class="grid">
+    <div class="tile"><div class="lbl">soc 温度</div><div class="big" id="vTemp">--</div><canvas id="cTemp" aria-label="SoC 温度曲线" role="img"></canvas></div>
+    <div class="tile"><div class="lbl">cpu</div><div class="big" id="vCpu">--</div><div class="meter" id="mCpu"><i></i></div><div class="line" id="vLoad">--</div><canvas id="cCpu" aria-label="CPU 曲线" role="img"></canvas></div>
+    <div class="tile"><div class="lbl">内存</div><div class="big" id="vMem">--</div><div class="meter" id="mMem"><i></i></div><canvas id="cMem" aria-label="内存曲线" role="img"></canvas></div>
+  </div>
+</section>
+
+<section>
+  <h2><span>sensors · 传感器</span><span id="senTag"></span></h2>
+  <div class="grid">
+    <div class="tile wide">
+      <div class="lbl"><span>imu · 加速度 m/s²</span><span id="imuName"></span></div>
+      <div class="trio" id="vAccel"></div>
+      <div class="lbl" style="margin-top:6px">陀螺仪 rad/s</div>
+      <div class="trio" id="vGyro"></div>
+      <div class="line" id="vImuLine">--</div>
+      <canvas id="cImu" aria-label="IMU 曲线：accel x、accel y、gyro z" role="img"></canvas>
+    </div>
+    <div class="tile wide">
+      <div class="lbl"><span>融合位姿</span><span id="poseOk"></span></div>
+      <div class="trio" id="vPose"></div>
+      <div class="line" id="vVel">--</div>
+      <canvas class="trail" id="cPose" aria-label="位姿轨迹" role="img"></canvas>
+      <div class="line">telemetryd 自己的融合（只有 IMU/光流，没有 AprilTag），不是 Ghost 的位姿，会漂移。</div>
+    </div>
+    <div class="tile"><div class="lbl"><span>光流</span><span id="flowChip"></span></div><div class="big" id="vFlow">--</div><div class="line" id="vFlowLine">--</div></div>
+    <div class="tile"><div class="lbl"><span>视觉</span><span id="visChip"></span></div><div class="big" id="vVis">--</div><div class="line" id="vVisLine">--</div></div>
+  </div>
+</section>
+
+<section>
+  <h2><span>can · 总线</span><span id="canTag"></span></h2>
+  <div class="grid">
+    <div class="tile"><div class="lbl">帧速率</div><div class="big" id="vCanRate">--</div><div class="line" id="vCanBits">--</div></div>
+    <div class="tile"><div class="lbl">总线负载</div><div class="big" id="vCanLoad">--</div><div class="meter" id="mCan"><i></i></div><canvas id="cCan" aria-label="CAN 负载曲线" role="img"></canvas></div>
+    <div class="tile"><div class="lbl">设备</div><div class="big" id="vCanDev">--</div><div class="line" id="vCanDevLine">--</div></div>
+    <div class="tile full"><div class="lbl">设备表</div><div class="scroll" id="canTable"><div class="empty">等待 CAN 数据…</div></div></div>
+    <div class="tile full"><div class="lbl">事件</div><div class="events" id="alerts"><div class="empty">暂无告警</div></div></div>
+  </div>
+</section>
+
+<section>
+  <h2><span>benchmark · 性能</span><span id="benchTag">--</span></h2>
+  <div class="tile">
+    <div class="row" style="justify-content:space-between">
+      <div class="line" id="benchHint">连接后可用（板上默认关闭）</div>
+      <button class="btn" id="btnBench" type="button" disabled>跑 benchmark</button>
+    </div>
+    <div class="bench" id="benchGrid"></div>
+  </div>
+</section>
 
 <script>
 'use strict';
 const $ = id => document.getElementById(id);
-const MAX = 180;          // points kept per chart
+const MAX = 150;          // points kept per sparkline
 const STALE_MS = 5000;    // contract §0: no frame for 5 s = disconnected
+const RECENT_S = 60;      // alerts this recent count toward health
+const COL = {ink:'#eef0f2', dim:'#9aa1a8', faint:'#5d646b', ice:'#cfe0ee', amber:'#f4c542', signal:'#ff5b1f', s3:'#2a2e33'};
 
 // ---- DOM helpers: data only ever becomes text ----
 function el(tag, cls, text){ const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = String(text); return e; }
 function clear(node){ while (node.firstChild) node.removeChild(node.firstChild); }
 function num(v){ return (typeof v === 'number' && isFinite(v)) ? v : null; }
 function fmt(v, d){ const n = num(v); return n == null ? '--' : n.toFixed(d == null ? 2 : d); }
-function timeStr(t){ const n = num(t); return n == null ? '--' : new Date(n*1000).toLocaleTimeString('zh-CN', {hour12:false}); }
 function str(v){ return v == null ? '' : String(v); }
+function timeStr(t){ const n = num(t); return n == null ? '--' : new Date(n*1000).toLocaleTimeString('zh-CN', {hour12:false}); }
+function setBig(id, value, unit){ const e = $(id); e.textContent = value; if (unit) e.appendChild(el('small', null, unit)); }
+function chip(text, level){ return el('span', 'chip ' + level, text); }
+function setChip(id, text, level){ const e = $(id); clear(e); e.appendChild(chip(text, level)); }
+function meter(id, frac, level){ const m = $(id); m.className = 'meter ' + (level || ''); m.firstChild.style.setProperty('--v', String(Math.max(0, Math.min(1, num(frac) || 0)))); }
+function trio(id, keys, vals, d){
+  const box = $(id);
+  if (box.childNodes.length !== keys.length){ clear(box); keys.forEach(k => { const c = el('div'); c.appendChild(el('div', 'k', k)); c.appendChild(el('div', 'v', '--')); box.appendChild(c); }); }
+  vals.forEach((v, i) => { box.childNodes[i].lastChild.textContent = fmt(v, d); });
+}
+function dur(s){
+  const n = num(s); if (n == null) return '--';
+  const d = Math.floor(n / 86400), h = Math.floor(n % 86400 / 3600), m = Math.floor(n % 3600 / 60);
+  return d ? d + 'd ' + h + 'h' : h ? h + 'h ' + m + 'm' : m + 'm ' + Math.floor(n % 60) + 's';
+}
 
-// ---- a small line chart on <canvas> ----
-function Chart(canvas, series, opts){
-  this.c = canvas; this.series = series; this.opts = opts || {};
-  this.data = series.map(() => []); this.xy = [];
-}
-Chart.prototype.push = function(vals){
-  vals.forEach((v, i) => { const d = this.data[i]; d.push(num(v)); if (d.length > MAX) d.shift(); });
-};
-Chart.prototype.pushXY = function(x, y){
-  if (num(x) == null || num(y) == null) return;
-  this.xy.push([x, y]); if (this.xy.length > MAX*3) this.xy.shift();
-};
-Chart.prototype.reset = function(){ this.data = this.series.map(() => []); this.xy = []; };
-Chart.prototype.ctx = function(){
-  const r = this.c.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
+// ---- sparklines on <canvas> ----
+function Spark(id, series, range){ this.c = $(id); this.series = series; this.range = range; this.data = series.map(() => []); }
+Spark.prototype.push = function(vals){ vals.forEach((v, i) => { const d = this.data[i]; d.push(num(v)); if (d.length > MAX) d.shift(); }); };
+Spark.prototype.reset = function(){ this.data = this.series.map(() => []); };
+function ctx2d(c){
+  const r = c.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
   const w = Math.max(1, Math.round(r.width * dpr)), h = Math.max(1, Math.round(r.height * dpr));
-  if (this.c.width !== w || this.c.height !== h){ this.c.width = w; this.c.height = h; }
-  const g = this.c.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, r.width, r.height);
+  if (c.width !== w || c.height !== h){ c.width = w; c.height = h; }
+  const g = c.getContext('2d'); g.setTransform(dpr, 0, 0, dpr, 0, 0); g.clearRect(0, 0, r.width, r.height);
   return [g, r.width, r.height];
-};
-function range(vals, fixed){
-  if (fixed) return fixed;
+}
+Spark.prototype.draw = function(){
+  if (!this.c.offsetParent) return;
+  const [g, w, h] = ctx2d(this.c);
   let lo = Infinity, hi = -Infinity;
-  for (const v of vals) if (v != null){ if (v < lo) lo = v; if (v > hi) hi = v; }
-  if (!isFinite(lo)) return [0, 1];
-  if (hi - lo < 1e-6){ lo -= 0.5; hi += 0.5; }
-  const pad = (hi - lo) * 0.08; return [lo - pad, hi + pad];
-}
-function axes(g, w, h, lo, hi, L){
-  g.strokeStyle = 'rgba(120,130,145,.15)'; g.fillStyle = '#7b8794'; g.font = '10px sans-serif'; g.lineWidth = 1;
-  for (let i = 0; i <= 4; i++){
-    const y = 8 + (h - 24) * i / 4; g.beginPath(); g.moveTo(L, y); g.lineTo(w - 4, y); g.stroke();
-    g.fillText((hi - (hi - lo) * i / 4).toFixed(Math.abs(hi - lo) < 5 ? 2 : 0), 2, y + 3);
-  }
-}
-Chart.prototype.draw = function(){
-  const [g, w, h] = this.ctx(), L = 40;
-  const all = [].concat(...this.data);
-  const [lo, hi] = range(all, this.opts.range);
-  axes(g, w, h, lo, hi, L);
-  const n = MAX, X = i => L + (w - L - 4) * i / (n - 1), Y = v => 8 + (h - 24) * (1 - (v - lo) / (hi - lo));
+  if (this.range){ [lo, hi] = this.range; }
+  else for (const d of this.data) for (const v of d) if (v != null){ lo = Math.min(lo, v); hi = Math.max(hi, v); }
+  if (!isFinite(lo)) return;
+  if (hi - lo < 1e-6){ lo -= .5; hi += .5; }
+  const X = i => w * i / (MAX - 1), Y = v => 3 + (h - 6) * (1 - (v - lo) / (hi - lo));
+  g.lineWidth = 2; g.lineJoin = 'round'; g.lineCap = 'round';
   this.data.forEach((d, s) => {
-    g.strokeStyle = this.series[s].color; g.lineWidth = 1.5; g.beginPath();
-    let pen = false; const off = n - d.length;
+    g.strokeStyle = this.series[s]; g.beginPath();
+    let pen = false; const off = MAX - d.length;
     d.forEach((v, i) => { if (v == null){ pen = false; return; } const x = X(i + off), y = Y(v); if (pen) g.lineTo(x, y); else g.moveTo(x, y); pen = true; });
     g.stroke();
-    g.fillStyle = this.series[s].color; g.fillText(this.series[s].label, L + 6 + s * 62, h - 4);
   });
 };
-Chart.prototype.drawXY = function(ok){
-  const [g, w, h] = this.ctx(), L = 40;
-  const xs = this.xy.map(p => p[0]), ys = this.xy.map(p => p[1]);
-  let [x0, x1] = range(xs), [y0, y1] = range(ys);
-  // Equal scale on both axes: a metre is a metre.
-  const sx = (w - L - 8) / (x1 - x0), sy = (h - 24) / (y1 - y0), s = Math.min(sx, sy);
-  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
-  x0 = cx - (w - L - 8) / s / 2; y0 = cy - (h - 24) / s / 2; y1 = cy + (h - 24) / s / 2;
-  axes(g, w, h, y0, y1, L);
-  g.strokeStyle = ok ? '#22d3ee' : 'rgba(123,135,148,.8)'; g.lineWidth = 1.5; g.beginPath();
-  this.xy.forEach((p, i) => { const X = L + (p[0] - x0) * s, Y = 8 + (y1 - p[1]) * s; if (i) g.lineTo(X, Y); else g.moveTo(X, Y); });
-  g.stroke();
-  const last = this.xy[this.xy.length - 1];
-  if (last){ g.fillStyle = ok ? '#22d3ee' : '#7b8794'; g.beginPath(); g.arc(L + (last[0] - x0) * s, 8 + (y1 - last[1]) * s, 3.5, 0, 7); g.fill(); }
-  g.fillStyle = '#7b8794'; g.fillText('X (m) ' + fmt(x0, 1) + ' … ' + fmt(x0 + (w - L - 8) / s, 1), L + 6, h - 4);
+const sparks = {
+  temp: new Spark('cTemp', [COL.signal]),
+  cpu: new Spark('cCpu', [COL.ice], [0, 100]),
+  mem: new Spark('cMem', [COL.ice], [0, 100]),
+  imu: new Spark('cImu', [COL.ice, COL.amber, COL.dim]),   // accel x, accel y, gyro z
+  can: new Spark('cCan', [COL.ice], [0, 100]),
 };
-
-const poseChart = new Chart($('poseChart'), []);
-const imuChart = new Chart($('imuChart'), [
-  {label:'accel.x', color:'#22d3ee'}, {label:'accel.y', color:'#a78bfa'}, {label:'accel.z', color:'#34d399'}, {label:'gyro.z', color:'#fbbf24'}]);
-const canChart = new Chart($('canChart'), [{label:'load %', color:'#fbbf24'}], {range:[0, 100]});
-const sysChart = new Chart($('sysChart'), [
-  {label:'cpu %', color:'#22d3ee'}, {label:'mem %', color:'#a78bfa'}, {label:'temp °C', color:'#f87171'}], {range:[0, 100]});
+const trail = { c: $('cPose'), xy: [] };
+function drawTrail(ok){
+  const c = trail.c; if (!c.offsetParent) return;
+  const [g, w, h] = ctx2d(c), pts = trail.xy;
+  if (!pts.length) return;
+  let x0 = Infinity, x1 = -Infinity, y0 = Infinity, y1 = -Infinity;
+  for (const p of pts){ x0 = Math.min(x0, p[0]); x1 = Math.max(x1, p[0]); y0 = Math.min(y0, p[1]); y1 = Math.max(y1, p[1]); }
+  const span = Math.max(x1 - x0, y1 - y0, 1) * 1.15, s = Math.min(w, h) / span;   // equal scale: a metre is a metre
+  const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, P = p => [w / 2 + (p[0] - cx) * s, h / 2 - (p[1] - cy) * s];
+  g.strokeStyle = COL.s3; g.lineWidth = 1;   // 1 m grid
+  for (let gx = Math.ceil(cx - w / 2 / s); gx < cx + w / 2 / s; gx++){ const x = w / 2 + (gx - cx) * s; g.beginPath(); g.moveTo(x, 0); g.lineTo(x, h); g.stroke(); }
+  for (let gy = Math.ceil(cy - h / 2 / s); gy < cy + h / 2 / s; gy++){ const y = h / 2 - (gy - cy) * s; g.beginPath(); g.moveTo(0, y); g.lineTo(w, y); g.stroke(); }
+  g.strokeStyle = ok ? COL.ice : COL.dim; g.lineWidth = 2; g.lineJoin = 'round'; g.beginPath();
+  pts.forEach((p, i) => { const [x, y] = P(p); if (i) g.lineTo(x, y); else g.moveTo(x, y); });
+  g.stroke();
+  const last = pts[pts.length - 1], [lx, ly] = P(last), th = (num(last[2]) || 0) * Math.PI / 180;
+  g.fillStyle = COL.ink; g.beginPath(); g.arc(lx, ly, 5, 0, 7); g.fill();
+  g.strokeStyle = COL.ink; g.lineWidth = 2; g.beginPath(); g.moveTo(lx, ly); g.lineTo(lx + 16 * Math.cos(th), ly - 16 * Math.sin(th)); g.stroke();
+}
 
 // ---- state ----
-const state = { sim: false, ws: null, hello: null, lastFrame: 0, alerts: [], benchEnabled: false, reconnect: null };
+const state = { sim:false, ws:null, live:false, hello:null, helloAt:0, snap:null, can:null, lastFrame:0, alerts:[], benchEnabled:false, reconnect:null };
 
-function setConn(cls, txt){ $('connDot').className = 'dot ' + cls; $('connText').textContent = txt; }
-
-// ---- metric cards ----
-function card(label, value, unit, hint){
-  const c = el('div', 'metric'); c.appendChild(el('div', 'label', label));
-  const v = el('div', 'value', value); v.appendChild(el('span', 'unit', unit)); c.appendChild(v);
-  c.appendChild(el('div', 'hint', hint)); return c;
+// ---- health: worst of the counted subsystems (fusion, flow, vision, M0 are informational) ----
+const RANK = {ok:0, off:0, warn:1, fault:2};
+function health(){
+  const out = [], why = [];
+  const add = (name, level, counted, reason) => { out.push([name, level]); if (counted && level !== 'ok' && reason) why.push([RANK[level], reason]); };
+  const live = state.sim || state.live;
+  add(state.sim ? 'link 模拟' : live ? 'link 在线' : 'link 断开', state.sim ? 'warn' : live ? 'ok' : 'fault', true, state.sim ? '模拟数据' : live ? '' : '没有连接到板子');
+  const m = state.snap;
+  if (m){
+    const imu = m.imu, p = m.pose, s = m.sys;
+    const imuOk = imu.present && (num(imu.rate_hz) || 0) > 0;
+    add(imuOk ? 'imu 读数中' : imu.present ? 'imu 无数据' : 'imu 没有', imuOk ? 'ok' : 'warn', true, imuOk ? '' : imu.present ? 'IMU 在但读不到数据' : '没有找到 IMU');
+    add(p.ok ? 'fusion 已定位' : 'fusion 推算', p.ok ? 'ok' : 'off', false);
+    const silent = state.can ? state.can.devices.filter(d => d.silent).length : 0;
+    const dup = state.can ? state.can.devices.filter(d => d.duplicate).length : 0;
+    const load = num(m.can.load) || 0;
+    const canLevel = !m.can.present ? 'warn' : dup || silent || load > .8 ? 'warn' : 'ok';
+    add(!m.can.present ? 'can down' : canLevel === 'ok' ? 'can up' : 'can up · 有问题', canLevel, true,
+      !m.can.present ? 'CAN 接口没起来' : dup ? dup + ' 个重复 ID' : silent ? silent + ' 个设备静默' : load > .8 ? 'CAN 负载 ' + fmt(load * 100, 0) + '%' : '');
+    const tc = num(s.temp_c);
+    const tl = tc == null ? 'off' : tc >= 85 ? 'fault' : tc >= 75 ? 'warn' : 'ok';
+    add('温度 ' + (tc == null ? '--' : fmt(tc, 0) + '°'), tl, true, '过热 ' + fmt(tc, 1) + ' °C');
+    const busy = (num(s.cpu_pct) || 0) >= 95 || (num(s.mem_pct) || 0) >= 90;
+    add(busy ? '资源 吃紧' : '资源 正常', busy ? 'warn' : 'ok', true, 'CPU ' + fmt(s.cpu_pct, 0) + '% · 内存 ' + fmt(s.mem_pct, 0) + '%');
+    add(m.flow.present ? 'flow 读取' : 'flow 关', m.flow.present ? 'ok' : 'off', false);
+    add(m.vision.present ? 'vision 在线' : 'vision 无', m.vision.present ? 'ok' : 'off', false);
+  }
+  if (state.hello) add(state.hello.m0_present ? 'm0 在线' : 'm0 无固件', state.hello.m0_present ? 'ok' : 'off', false);
+  const now = Date.now() / 1000;
+  for (const a of state.alerts){
+    if (a.source === 'bench' || now - a.rx > RECENT_S) continue;
+    if (a.severity === 'error') why.push([2, '告警：' + str(a.msg)]); else if (a.severity === 'warn') why.push([1, '告警：' + str(a.msg)]);
+  }
+  const worst = why.reduce((w, x) => Math.max(w, x[0]), 0);
+  return { level: !m && !state.sim && !state.live ? 'fault' : ['ok', 'warn', 'fault'][worst], badges: out, why: why.sort((a, b) => b[0] - a[0]).map(x => x[1]) };
 }
+function renderHealth(){
+  const h = health(), orb = $('orb');
+  orb.className = 'orb ' + h.level;
+  orb.textContent = !state.sim && !state.live ? 'offline' : h.level;
+  const box = $('badges'); clear(box);
+  h.badges.forEach(([t, l]) => box.appendChild(chip(t, l)));
+  $('why').textContent = h.why.length ? h.why.slice(0, 3).join(' · ') : '所有子系统正常';
+}
+
+// ---- hello ----
+function renderHello(h){
+  $('title').textContent = str(h.board) || 'Catalyst Arc';
+  $('boardInfo').textContent = str(h.hostname) + ' @ ' + str(h.ip) + ' · Catalyst Linux ' + str(h.os);
+  const mhz = /@\s*([\d.]+)\s*(G|M)Hz/i.exec(str(h.cpu));
+  if (mhz) setBig('vFreq', mhz[2].toUpperCase() === 'G' ? fmt(+mhz[1], 1) : fmt(+mhz[1] / 1000, 2), 'GHz'); else setBig('vFreq', '--');
+  $('vCpuName').textContent = str(h.cpu) + '（标称）';
+  $('vOs').textContent = 'os ' + str(h.os);
+  const kv = $('vBoard'); clear(kv);
+  [['board', h.board], ['soc', h.soc], ['arch', h.arch], ['hostname', h.hostname], ['ip', h.ip],
+   ['neon', h.neon ? '有' : '没有'], ['m0', h.m0_present ? '在线' : '无固件 / 未应答'],
+   ['benchmark', h.bench_enabled ? '已允许' : '板上关闭（TELEMETRYD_BENCH=1）']]
+    .forEach(([k, v]) => { const c = el('div'); c.appendChild(el('div', 'k', k)); c.appendChild(el('div', 'v', str(v))); kv.appendChild(c); });
+  $('sysTag').textContent = h.neon ? 'neon' : '';
+  tickUptime();
+}
+function tickUptime(){
+  const h = state.hello; if (!h) return;
+  const up = num(h.uptime_s); setBig('vUptime', up == null ? '--' : dur(up + (Date.now() - state.helloAt) / 1000));
+}
+
+// ---- snapshot (10 Hz) ----
 function renderSnapshot(m){
-  const p = m.pose, fl = m.flow;
-  const box = $('metrics'); clear(box);
-  box.appendChild(card('位姿 X / Y', fmt(p.x, 2) + ' / ' + fmt(p.y, 2), 'm', 'σ=' + fmt(p.pos_sigma, 2) + ' m · ' + (p.ok ? '定位 OK' : '未定位')));
-  box.appendChild(card('航向 θ', fmt(p.theta_deg, 1), '°', 'σ=' + fmt(p.heading_sigma_deg, 1) + '°'));
-  box.appendChild(card('线速度', fmt(Math.hypot(num(p.vx) || 0, num(p.vy) || 0), 2), 'm/s', 'vx ' + fmt(p.vx, 2) + ' · vy ' + fmt(p.vy, 2) + ' · ω ' + fmt(p.omega, 2) + ' rad/s'));
-  box.appendChild(card('IMU', m.imu.present ? fmt(m.imu.rate_hz, 0) : '--', m.imu.present ? 'Hz' : '', m.imu.present ? ('温度 ' + fmt(m.imu.temp_c, 1) + ' °C') : '没有 IMU'));
-  box.appendChild(card('CAN 负载', m.can.present ? fmt((num(m.can.load) || 0) * 100, 0) : '--', m.can.present ? '%' : '', m.can.present ? (fmt(m.can.rate_hz, 0) + ' 帧/s · ' + str(m.can.devices) + ' 设备') : '没有 CAN'));
-  box.appendChild(card('CPU', fmt(m.sys.cpu_pct, 0), '%', 'load ' + fmt(m.sys.load1, 2) + ' · mem ' + fmt(m.sys.mem_pct, 0) + '%'));
-  box.appendChild(card('SoC 温度', fmt(m.sys.temp_c, 1), '°C', ''));
-  box.appendChild(card('光流质量', m.flow.present ? fmt(m.flow.squal, 0) : '--', '', m.flow.present ? (fmt(fl.cpm, 0) + ' 计数/m') : '未读光流'));
-
-  $('poseTag').textContent = p.ok ? '定位 OK' : '未定位';
-  $('imuTag').textContent = m.imu.present ? str(m.imu.whoami) : '没有 IMU';
-  $('canTag').textContent = m.can.present ? fmt((num(m.can.load) || 0) * 100, 0) + '%' : '没有 CAN';
-  $('sysTag').textContent = 'load ' + fmt(m.sys.load1, 2);
-
-  const a = m.imu.accel || {}, gy = m.imu.gyro || {};
-  imuChart.push(m.imu.present ? [a.x, a.y, a.z, gy.z] : [null, null, null, null]);
-  canChart.push([m.can.present ? (num(m.can.load) || 0) * 100 : null]);
-  sysChart.push([m.sys.cpu_pct, m.sys.mem_pct, m.sys.temp_c]);
-  poseChart.pushXY(p.x, p.y);
-  imuChart.draw(); canChart.draw(); sysChart.draw(); poseChart.drawXY(p.ok);
+  state.snap = m;
+  const p = m.pose, s = m.sys, imu = m.imu, a = m.imu.accel || {}, gy = m.imu.gyro || {};
+  // resources
+  const tc = num(m.sys.temp_c);
+  setBig('vTemp', fmt(tc, 1), '°C');
+  $('vTemp').className = 'big' + (tc == null ? '' : tc >= 85 ? ' hot' : tc >= 75 ? ' warm' : '');
+  setBig('vCpu', fmt(m.sys.cpu_pct, 0), '%');
+  meter('mCpu', (num(s.cpu_pct) || 0) / 100, (num(s.cpu_pct) || 0) >= 95 ? 'warn' : '');
+  $('vLoad').textContent = 'load1 ' + fmt(m.sys.load1, 2) + ' · 3 核';
+  setBig('vMem', fmt(m.sys.mem_pct, 0), '%');
+  meter('mMem', (num(s.mem_pct) || 0) / 100, (num(s.mem_pct) || 0) >= 90 ? 'warn' : '');
+  $('resTag').textContent = timeStr(m.t);
+  sparks.temp.push([s.temp_c]); sparks.cpu.push([s.cpu_pct]); sparks.mem.push([s.mem_pct]);
+  // IMU
+  const on = m.imu.present;
+  trio('vAccel', ['x', 'y', 'z'], on ? [a.x, a.y, a.z] : [null, null, null], 2);
+  trio('vGyro', ['x', 'y', 'z'], on ? [gy.x, gy.y, gy.z] : [null, null, null], 3);
+  $('imuName').textContent = on ? str(m.imu.whoami) : '没有 IMU';
+  $('vImuLine').textContent = on ? fmt(m.imu.rate_hz, 0) + ' Hz · 芯片温度 ' + (m.imu.temp_c == null ? '--' : fmt(m.imu.temp_c, 1) + ' °C') + ' · 曲线 accel x/y、gyro z' : '没有找到 IMU';
+  sparks.imu.push(on ? [a.x, a.y, gy.z] : [null, null, null]);
+  // pose
+  trio('vPose', ['x m', 'y m', 'θ °'], [p.x, p.y, p.theta_deg], 2);
+  setChip('poseOk', p.ok ? '已定位' : '推算 · 会漂移', p.ok ? 'ok' : 'off');
+  $('vVel').textContent = 'vx ' + fmt(p.vx, 2) + ' · vy ' + fmt(p.vy, 2) + ' m/s · ω ' + fmt(p.omega, 2) + ' rad/s · σ ' + fmt(p.pos_sigma, 2) + ' m / ' + fmt(p.heading_sigma_deg, 1) + '°';
+  if (num(p.x) != null && num(p.y) != null){ trail.xy.push([p.x, p.y, p.theta_deg]); if (trail.xy.length > MAX * 3) trail.xy.shift(); }
+  // flow and vision
+  const fl = m.flow, vi = m.vision;
+  setChip('flowChip', m.flow.present ? '读取中' : '未读', m.flow.present ? 'ok' : 'off');
+  setBig('vFlow', m.flow.present ? fmt(m.flow.squal, 0) : '--', m.flow.present ? 'squal' : '');
+  $('vFlowLine').textContent = m.flow.present ? 'dx ' + fmt(fl.dx, 3) + ' · dy ' + fmt(fl.dy, 3) + ' · ' + fmt(fl.cpm, 0) + ' 计数/m' : '默认不读（会抢 ghostd 的计数）';
+  setChip('visChip', vi.present ? '在线' : '无', vi.present ? 'ok' : 'off');
+  setBig('vVis', vi.present ? 'tag ' + str(vi.tag_id) : '--');
+  $('vVisLine').textContent = vi.present ? fmt(vi.last_seen_s, 1) + ' s 前看到' : '目前没有视觉输入';
+  // CAN summary
+  const load = num(m.can.load);
+  setBig('vCanRate', m.can.present ? fmt(m.can.rate_hz, 0) : '--', m.can.present ? '帧/s' : '');
+  setBig('vCanLoad', m.can.present && load != null ? fmt(load * 100, 0) : '--', '%');
+  meter('mCan', load, (load || 0) > .8 ? 'warn' : '');
+  setBig('vCanDev', m.can.present ? str(m.can.devices) : '--');
+  setChip('canTag', m.can.present ? 'up' : 'down', m.can.present ? 'ok' : 'warn');
+  sparks.can.push([m.can.present && load != null ? load * 100 : null]);
+  $('senTag').textContent = timeStr(m.t);
+  frame();
 }
+let raf = 0;
+function frame(){ if (raf) return; raf = requestAnimationFrame(() => { raf = 0; Object.values(sparks).forEach(s => s.draw()); drawTrail(state.snap && state.snap.pose.ok); renderHealth(); }); }
 
-// ---- CAN device table ----
+// ---- CAN device table (2 Hz) ----
+function hex(arr){ return Array.isArray(arr) ? arr.slice(0, 8).map(b => ('0' + ((num(b) || 0) & 255).toString(16)).slice(-2)).join(' ') : ''; }
 function renderCan(r){
   const devs = Array.isArray(r.devices) ? r.devices : [];
-  $('canDevCount').textContent = String(devs.length);
-  const wrap = $('canTableWrap'); clear(wrap);
+  state.can = {devices: devs};
+  $('vCanBits').textContent = fmt(num(r.bits_per_s) == null ? null : r.bits_per_s / 1000, 0) + ' kbit/s · 负载 ' + fmt((num(r.load) || 0) * 100, 0) + '% · ' + fmt(r.rate_hz, 0) + ' 帧/s';
+  const silent = devs.filter(d => d.silent).length, dup = devs.filter(d => d.duplicate).length;
+  $('vCanDevLine').textContent = devs.length + ' 个已识别 · ' + silent + ' 静默 · ' + dup + ' 重复 · ' + timeStr(r.t);
+  const wrap = $('canTable'); clear(wrap);
   if (!devs.length){ wrap.appendChild(el('div', 'empty', '总线上没有设备')); return; }
   const t = el('table'), head = el('tr');
-  ['ID', '厂商', '类型', '帧/s', '状态', 'API'].forEach(h => head.appendChild(el('th', null, h)));
+  ['id', '厂商', '类型', '帧/s', '状态', 'api', '最后数据'].forEach(x => head.appendChild(el('th', null, x)));
   t.appendChild(el('thead')).appendChild(head);
   const body = el('tbody');
   for (const d of devs){
@@ -268,31 +448,41 @@ function renderCan(r){
     tr.appendChild(el('td', 'mono', d.id));
     tr.appendChild(el('td', null, d.manufacturer));
     tr.appendChild(el('td', null, d.type));
-    tr.appendChild(el('td', 'mono', fmt(d.rate_hz, 1)));
+    tr.appendChild(el('td', 'mono', fmt(d.rate_hz, 0)));
     const st = el('td');
-    st.appendChild(d.silent ? el('span', 'badge bad', '静默') : el('span', 'badge ok', '在线'));
-    if (d.duplicate) st.appendChild(el('span', 'badge warn', '重复 ID'));
+    st.appendChild(d.silent ? chip('静默', 'warn') : chip('在线', 'ok'));
+    if (d.duplicate){ st.appendChild(document.createTextNode(' ')); st.appendChild(chip('重复 id', 'fault')); }
     tr.appendChild(st);
     tr.appendChild(el('td', 'mono', str(d.api_class) + '.' + str(d.api_index)));
+    tr.appendChild(el('td', 'mono', hex(d.last_payload)));
     body.appendChild(tr);
   }
   t.appendChild(body); wrap.appendChild(t);
+  frame();
 }
 
 // ---- alerts ----
+const islandEl = $('island'); let islandTimer = null;
+function island(sev, text){
+  islandEl.className = 'island show ' + sev; $('islandText').textContent = text;
+  clearTimeout(islandTimer); islandTimer = setTimeout(() => { islandEl.className = 'island ' + sev; }, 2400);
+}
 function addAlert(a){
-  state.alerts.unshift(a); if (state.alerts.length > 100) state.alerts.pop();
+  const sev = ['info', 'warn', 'error'].includes(a.severity) ? a.severity : 'info';
+  state.alerts.unshift({t: a.t, severity: sev, source: a.source, msg: a.msg, detail: a.detail, rx: Date.now() / 1000});
+  if (state.alerts.length > 100) state.alerts.pop();
   const box = $('alerts'); clear(box);
   for (const x of state.alerts){
-    const sev = ['info', 'warn', 'error'].includes(x.severity) ? x.severity : 'info';
-    const row = el('div', 'alert-row');
-    row.appendChild(el('span', 'sev ' + sev, sev));
-    row.appendChild(el('span', 'time', timeStr(x.t)));
-    row.appendChild(el('span', 'src', str(x.source)));
+    const row = el('div', 'ev');
+    row.appendChild(chip(x.severity, x.severity === 'error' ? 'fault' : x.severity === 'warn' ? 'warn' : 'off'));
+    row.appendChild(el('span', 't', timeStr(x.t) + ' · ' + str(x.source)));
     row.appendChild(el('span', null, x.msg));
+    if (x.detail != null && typeof x.detail === 'object' && Object.keys(x.detail).length) row.appendChild(el('span', 'd', JSON.stringify(x.detail)));
     box.appendChild(row);
   }
-  if (a.source === 'bench' && a.severity !== 'info') { $('btnBench').textContent = '跑 Benchmark'; updateBenchButton(); }
+  island(sev, str(a.source) + ' · ' + str(a.msg));
+  if (a.source === 'bench' && sev !== 'info'){ $('btnBench').textContent = '跑 benchmark'; updateBenchButton(); }
+  frame();
 }
 
 // ---- benchmark ----
@@ -301,22 +491,22 @@ function renderBench(b, simulated){
   const results = Array.isArray(b.results) ? b.results : [];
   if (!results.length) grid.appendChild(el('div', 'empty', '没有结果'));
   for (const r of results){
-    const it = el('div', 'bench-item');
-    it.appendChild(el('div', 'name', r.name));
-    const v = el('div', 'val', fmt(r.value, num(r.value) != null && Math.abs(r.value) < 10 ? 2 : 1));
-    v.appendChild(el('span', 'unit', ' ' + str(r.unit))); it.appendChild(v);
+    const it = el('div', 'bres');
+    it.appendChild(el('div', 'n', r.name));
+    const v = el('div', 'v', fmt(r.value, num(r.value) != null && Math.abs(r.value) < 10 ? 2 : 1));
+    v.appendChild(el('small', null, str(r.unit))); it.appendChild(v);
     it.appendChild(el('div', 'note', (simulated ? '[模拟] ' : '') + str(r.note)));
     grid.appendChild(it);
   }
-  $('benchTag').textContent = simulated ? '模拟' : ('板上实测 ' + timeStr(b.t));
-  $('btnBench').textContent = '跑 Benchmark';
+  $('benchTag').textContent = simulated ? '模拟' : '板上实测 ' + timeStr(b.t);
+  $('btnBench').textContent = '跑 benchmark';
   updateBenchButton();
 }
 function updateBenchButton(){
   const b = $('btnBench');
   const live = !state.sim && state.ws && state.ws.readyState === 1;
-  b.disabled = !(live && state.benchEnabled);
-  b.title = state.sim ? '模拟模式' : !live ? '未连接' : state.benchEnabled ? '会占满 3 个核几秒钟' : '板上关闭（TELEMETRYD_BENCH=1 打开）';
+  b.disabled = !(live && state.benchEnabled) || b.textContent === '运行中…';
+  $('benchHint').textContent = state.sim ? '模拟模式' : !live ? '未连接' : state.benchEnabled ? '会占满 3 个核几秒钟' : '板上关闭（TELEMETRYD_BENCH=1 打开）';
 }
 
 // ---- messages (contract §1) ----
@@ -325,108 +515,125 @@ function handleMsg(m){
   state.lastFrame = Date.now();
   switch (m.type){
     case 'hello': {
-      const h = m; state.hello = h; state.benchEnabled = h.bench_enabled === true;
-      $('boardInfo').textContent = str(h.soc) + ' · Catalyst Linux ' + str(h.os) + ' · ' + str(h.hostname) + ' @ ' + str(h.ip) +
-        ' · M0 ' + (h.m0_present ? '在线' : '无固件/未应答');
-      updateBenchButton(); break;
+      const h = m; state.hello = h; state.helloAt = Date.now(); state.benchEnabled = h.bench_enabled === true;
+      renderHello(h); updateBenchButton(); frame(); break;
     }
     case 'snapshot':
-      if (m.imu && m.pose && m.can && m.sys && m.flow) renderSnapshot(m);
+      if (m.imu && m.pose && m.can && m.sys && m.flow && m.vision) renderSnapshot(m);
       break;
     case 'can': renderCan(m); break;
-    case 'alert': { const a = m; addAlert({t: a.t, severity: a.severity, source: a.source, msg: a.msg}); break; }
+    case 'alert': { const a = m; addAlert({t: a.t, severity: a.severity, source: a.source, msg: a.msg, detail: a.detail}); break; }
     case 'bench': { const r = m; renderBench({t: r.t, results: r.results}, false); break; }
     case 'ping': break;
   }
 }
 
-// ---- connection ----
+// ---- connection: 5 s without a frame = disconnected, then reconnect ----
+function setConn(level, txt){ const c = $('connChip'); c.className = 'chip ' + level; c.textContent = txt; }
 function wsUrl(){
   const q = new URLSearchParams(location.search).get('ws');
-  if (q) return (/^wss?:/.test(q) ? q : 'ws://' + q + '/ws');
+  if (q) return (/^wss?:/.test(q) ? q : 'ws:' + '//' + q + '/ws');
   if (location.protocol !== 'http:' && location.protocol !== 'https:') return null;
   return (location.protocol === 'https:' ? 'wss:' : 'ws:') + '//' + location.host + '/ws';
 }
+function setLive(v){ state.live = v; if (!v && $('btnBench').textContent === '运行中…') $('btnBench').textContent = '跑 benchmark'; updateBenchButton(); frame(); }
 function connect(){
   clearTimeout(state.reconnect);
   if (state.sim) return;
   const url = wsUrl();
-  if (!url){ setConn('wait', '本地文件：加 ?ws=<arc-ip>:5805 连接板子'); return; }
-  setConn('wait', '连接中…');
+  if (!url){ setConn('off', '本地文件：加 ?ws=<arc-ip>:5805'); return; }
+  setConn('off', '连接中…');
   let ws;
-  try { ws = new WebSocket(url); } catch (e) { setConn('', '地址无效'); return; }
+  try { ws = new WebSocket(url); } catch (e) { setConn('fault', '地址无效'); return; }
   state.ws = ws;
-  ws.onopen = () => { setConn('ok', '已连接'); state.lastFrame = Date.now(); updateBenchButton(); };
+  ws.onopen = () => { if (ws !== state.ws) return; setConn('ok', '已连接'); state.lastFrame = Date.now(); setLive(true); };
   ws.onmessage = ev => { if (ws !== state.ws) return; let m; try { m = JSON.parse(ev.data); } catch (e) { return; } handleMsg(m); };
   ws.onclose = () => {
     if (ws !== state.ws) return;
-    state.ws = null; updateBenchButton();
-    if (!state.sim){ setConn('', '连接断开，3 s 后重连'); state.reconnect = setTimeout(connect, 3000); }
+    state.ws = null; setLive(false);
+    if (!state.sim){ setConn('fault', '连接断开 · 2 s 后重连'); state.reconnect = setTimeout(connect, 2000); }
   };
   ws.onerror = () => {};
 }
 setInterval(() => {
+  tickUptime();
   if (!state.sim && state.ws && state.ws.readyState === 1 && Date.now() - state.lastFrame > STALE_MS){
-    setConn('', '5 s 没有数据：连接断开'); state.ws.close();
+    const w = state.ws; state.ws = null; setLive(false); w.close();
+    setConn('fault', '5 s 没有数据 · 重连中'); connect();
   }
+  frame();
 }, 1000);
 function send(cmd){ if (state.ws && state.ws.readyState === 1) state.ws.send(JSON.stringify(cmd)); }
 
+// ---- press feedback: state layer from the touch point + radius morph ----
+document.addEventListener('pointerdown', e => {
+  const b = e.target.closest && e.target.closest('.btn'); if (!b || b.disabled) return;
+  const r = b.getBoundingClientRect();
+  b.style.setProperty('--px', (e.clientX - r.left) + 'px'); b.style.setProperty('--py', (e.clientY - r.top) + 'px');
+  b.classList.add('held');
+  const up = () => { b.classList.remove('held'); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up); };
+  window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
+});
+
 // ---- simulated data (explicit only) ----
 let simTimer = null;
+function resetView(){
+  Object.values(sparks).forEach(s => s.reset()); trail.xy = []; state.snap = null; state.can = null; state.hello = null;
+  state.alerts = []; clear($('alerts')); $('alerts').appendChild(el('div', 'empty', '暂无告警'));
+  clear($('canTable')); $('canTable').appendChild(el('div', 'empty', '等待 CAN 数据…'));
+  clear($('benchGrid')); $('benchTag').textContent = '--';
+  $('boardInfo').textContent = '等待连接…';
+}
 function startSim(){
   state.sim = true; document.body.classList.add('sim');
   clearTimeout(state.reconnect);
   if (state.ws){ const w = state.ws; state.ws = null; w.close(); }
-  setConn('sim', '模拟数据'); $('btnSim').textContent = '连接板子';
+  setLive(false); resetView();
+  setConn('warn', '模拟数据'); $('btnSim').textContent = '连接板子';
+  handleMsg({type: 'hello', board: 'Catalyst Arc', os: 'sim', soc: 'RK3506G2', cpu: '3x Cortex-A7 @ 1.2GHz (NEON+VFPv4) + 1x Cortex-M0', arch: 'armv7', hostname: 'sim', ip: '0.0.0.0', uptime_s: 1234, neon: true, m0_present: false, bench_enabled: false});
   $('boardInfo').textContent = '模拟数据模式（没有连接任何板子）';
-  [poseChart, imuChart, canChart, sysChart].forEach(c => c.reset());
   renderBench({t: Date.now()/1000, results: [
     {name: 'neon_fma_gflops', value: 4.0, unit: 'GFLOPS', note: '示例数字，未实测'},
     {name: 'dsp_biquad', value: 0.8, unit: 'ms', note: '示例数字，未实测'},
     {name: 'aes_sw', value: 10, unit: 'MB/s', note: '示例数字，未实测'},
   ]}, true);
-  renderCan({devices: [
-    {id: 1, manufacturer: 'CTR Electronics', type: 'Gyro Sensor', rate_hz: 100, silent: false, duplicate: false, api_class: 0, api_index: 0},
-    {id: 12, manufacturer: 'CTR Electronics', type: 'Motor Controller', rate_hz: 100, silent: false, duplicate: false, api_class: 0, api_index: 0},
-    {id: 20, manufacturer: 'REV Robotics', type: 'Motor Controller', rate_hz: 50, silent: true, duplicate: false, api_class: 6, api_index: 0},
-  ]});
-  addAlert({t: Date.now()/1000, severity: 'warn', source: 'sim', msg: '模拟：device 20 (Motor Controller) went silent'});
+  const devs = [
+    {id: 1, manufacturer: 'CTR Electronics', type: 'Gyro Sensor', rate_hz: 100, last_payload: [1, 2, 3], silent: false, duplicate: false, api_class: 0, api_index: 0},
+    {id: 12, manufacturer: 'CTR Electronics', type: 'Motor Controller', rate_hz: 100, last_payload: [0, 255], silent: false, duplicate: false, api_class: 0, api_index: 0},
+    {id: 20, manufacturer: 'REV Robotics', type: 'Motor Controller', rate_hz: 0, last_payload: [], silent: true, duplicate: false, api_class: 6, api_index: 0},
+  ];
+  handleMsg({type: 'alert', t: Date.now()/1000, severity: 'warn', source: 'sim', msg: '模拟：device 20 (Motor Controller) went silent', detail: {id: 20}});
   let t = 0, x = 0, y = 0, th = 0;
   simTimer = setInterval(() => {
     t += 0.1; const vx = 0.8 * Math.cos(t * 0.2), vy = 0.6 * Math.sin(t * 0.3);
-    x += vx * 0.1; y += vy * 0.1; th += 0.03;
+    x += vx * 0.1; y += vy * 0.1; th += 1.7;
+    const load = 0.35 + 0.1 * Math.sin(t);
     handleMsg({type: 'snapshot', t: Date.now()/1000,
-      imu: {accel: {x: Math.sin(t), y: Math.cos(t * 0.8), z: 9.81}, gyro: {x: 0, y: 0, z: 0.3 * Math.sin(t)}, temp_c: 31.5, whoami: 'sim', present: true, rate_hz: 50},
-      pose: {x, y, theta_deg: ((th * 57.2958) % 360) - 180, vx, vy, omega: 0.3, pos_sigma: 0.04, heading_sigma_deg: 1.0, ok: true},
-      flow: {present: true, dx: vx * 0.1, dy: vy * 0.1, squal: 220, cpm: 4000},
+      imu: {accel: {x: Math.sin(t), y: Math.cos(t * 0.8), z: 9.81}, gyro: {x: 0.01, y: -0.02, z: 0.3 * Math.sin(t)}, temp_c: 31.5, whoami: 'sim', present: true, rate_hz: 50},
+      pose: {x, y, theta_deg: (th % 360) - 180, vx, vy, omega: 0.3, pos_sigma: 0.04, heading_sigma_deg: 1.0, ok: false},
+      flow: {present: false, dx: 0, dy: 0, squal: 0, cpm: 0},
       vision: {present: false, tag_id: 0, last_seen_s: 0},
-      can: {present: true, load: 0.35 + 0.1 * Math.sin(t), rate_hz: 980, devices: 3},
+      can: {present: true, load, rate_hz: 980, devices: 3},
       sys: {cpu_pct: 22 + 8 * Math.sin(t * 0.5), mem_pct: 41, temp_c: 45 + Math.sin(t * 0.1), load1: 0.8}});
+    if (Math.round(t * 10) % 5 === 0) handleMsg({type: 'can', t: Date.now()/1000, load, rate_hz: 980, bits_per_s: 420000, devices: devs});
   }, 100);
-  updateBenchButton();
 }
 function stopSim(){
   if (simTimer){ clearInterval(simTimer); simTimer = null; }
   state.sim = false; document.body.classList.remove('sim'); $('btnSim').textContent = '模拟数据';
-  [poseChart, imuChart, canChart, sysChart].forEach(c => c.reset());
-  clear($('metrics'));
-  clear($('benchGrid')); $('benchGrid').appendChild(el('div', 'empty', '连接后点击右上角「跑 Benchmark」'));
-  $('benchTag').textContent = '--';
-  state.alerts = []; clear($('alerts')); $('alerts').appendChild(el('div', 'empty', '暂无告警'));
-  clear($('canTableWrap')); $('canTableWrap').appendChild(el('div', 'empty', '等待 CAN 数据…'));
-  $('boardInfo').textContent = '等待连接…';
+  resetView(); frame();
 }
 
 $('btnSim').onclick = () => { if (state.sim){ stopSim(); connect(); } else startSim(); };
 $('btnBench').onclick = () => {
   if (state.sim || !state.benchEnabled) return;
   send({type: 'cmd', op: 'start_bench'});
-  $('btnBench').disabled = true; $('btnBench').textContent = '运行中…';
+  $('btnBench').textContent = '运行中…'; updateBenchButton();
 };
-window.addEventListener('resize', () => { imuChart.draw(); canChart.draw(); sysChart.draw(); poseChart.drawXY(false); });
+window.addEventListener('resize', frame);
 
 if (new URLSearchParams(location.search).has('sim')) startSim(); else connect();
+frame();
 </script>
 </body>
 </html>
