@@ -12,11 +12,15 @@ the first section (this introduction) is not shown.
 
 ## 1.8.3
 
-The IMU comes up on every boot, and the CAN bus stops filling the log while the robot is off.
+The IMU comes up on every boot and reads at 416 Hz (the demo page at 100 Hz), and the CAN bus stops filling the log while the robot is off.
 
 ### Fixed
 - The IMU still read WHO_AM_I 0x00 on 1.8.2: SPI1's APB clock gate (`PCLK_SPI1`) was closed while the driver probed (`docs/IMU-root-cause-PCLK_SPI1-gate.md`). `&spi1` now names `PCLK_SPI1` as well, and a new boot step, `catalyst-imu`, checks that the IMU bound before anything reads it; if it did not, it opens SPI1's two clock gates and binds the driver again, the fix proven on the board, and says so in the system log.
 - With no CAN traffic, the rate search re-set the 1M/8M mode every 4 s, and the kernel logged `bitrate error 1.3%` each time (8 Mbit/s data is 7.89 Mbit/s on the 300 MHz CAN clock, as designed). After one silent sweep the Arc now listens in 1M/5M, whose timing is exact, until anything appears on the bus, then searches again: the line is logged once per search.
+- The IMU read slowly (about 10 Hz on the demo page) because the driver starts it at 12.5 Hz and every sysfs read waits on a sample. `catalyst-demo` and `telemetryd` now set the accelerometer and the gyro to 416 Hz at startup (each on its own; a failure is logged once and is not fatal), and ghostd's `--imu-hz` no longer stops ghostd's IMU when a rate will not set.
+- `catalyst-demo` reads the IMU from the chip's FIFO and publishes `/Catalyst/Demo/IMU/*` at 100 Hz, the mean of the samples since the last update, and fuses every sample. When another program holds the IMU's buffer (ghostd with `--imu`) it reads one-shot instead and tries again every 10 s; it gives the buffer up for 15 s when ghostd starts, and finds the IMU again if it goes away.
+- The status page kept its IMU only while nothing streamed the IMU: while a program holds the IMU's buffer, the driver refuses every other read. `catalyst-demo` now shares the mean of its streamed samples at 10 Hz in `/run/catalyst/imu-latest`, and `telemetryd` uses it when its own read fails and the sample is under a second old.
+- ghostd with `--imu` ran without its IMU for good if the IMU was busy or missing when it started. It now tries again every second for 20 s, then every 10 s, and says so once.
 
 ## 1.8.2
 

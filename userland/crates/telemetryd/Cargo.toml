@@ -16,6 +16,9 @@ path = "src/main.rs"
 arc-can.workspace = true
 sensor-merge.workspace = true
 imu-fusion.workspace = true
+# Setting the IMU's output data rate (one-shot reads stay in src/sysfs.rs:
+# telemetryd never takes the IIO buffer).
+lsm6ds3.workspace = true
 benchmark.workspace = true
 flow-sensor.workspace = true
 serde = { version = "1", features = ["derive"] }

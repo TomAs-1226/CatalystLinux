@@ -8,12 +8,16 @@
 //!
 //! - [`Lsm6ds3::find`] finds the pair; [`Lsm6ds3::read_oneshot`] reads one
 //!   [`Reading`] through sysfs (`(raw + offset) * scale` into m/s² and
-//!   rad/s — slow on this driver, see there); [`Lsm6ds3::set_sampling_frequency`].
+//!   rad/s — slow on this driver, see there); [`Lsm6ds3::set_odr`] sets the
+//!   output data rate of each device to the nearest it offers ([`ODR_HZ`]).
 //! - [`Stream`] (Linux) reads the chip's FIFO through `/dev/iio:deviceN`:
 //!   the way to read it continuously.
 //! - [`Mount`] rotates the chip's axes into the robot frame (x forward,
 //!   y left, z up), and [`Reading::to_sample`] / the stream produce
 //!   [`imu_fusion::Sample`], which `sensor_merge::Obs::Imu` takes as is.
+//! - [`latest`]: the streaming program's latest sample in a small file
+//!   (`/run/catalyst/imu-latest`), for programs that cannot read the IMU
+//!   while the buffer is taken.
 //! - [`whoami::check`] says whether the chip passed WHO_AM_I (the driver
 //!   binds only on 0x6A) and, if not, how far the chain got;
 //!   [`spidev`] reads the register raw for diagnosis — never while the
@@ -26,6 +30,7 @@ mod error;
 pub mod buffer;
 pub mod iio;
 pub mod imu;
+pub mod latest;
 pub mod mount;
 pub mod scale;
 pub mod spidev;
@@ -35,10 +40,16 @@ pub use buffer::{Pairer, ScanLayout, ScanType, TimedSample};
 #[cfg(target_os = "linux")]
 pub use buffer::Stream;
 pub use error::{Error, Result};
-pub use imu::{Lsm6ds3, Reading, PART};
+pub use imu::{Lsm6ds3, OdrReport, Reading, PART};
 pub use mount::Mount;
 pub use whoami::{Diagnosis, WhoAmI, WHO_AM_I_LSM6DS3TR_C, WHO_AM_I_REG};
 
 /// The board's sysfs and device roots, for callers that do not override them.
 pub const SYS_ROOT: &str = "/sys";
 pub const DEV_ROOT: &str = "/dev";
+
+/// The output data rate the Arc's services run the IMU at, Hz: the fastest
+/// st_lsm6dsx offers for this part. The driver's default after probe is its
+/// slowest (12.5 Hz), and a sysfs one-shot read waits on the order of a sample
+/// period, so the default makes both the stream and one-shot reads slow.
+pub const ODR_HZ: f64 = 416.0;

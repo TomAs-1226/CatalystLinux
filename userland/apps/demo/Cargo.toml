@@ -18,3 +18,5 @@ benchmark = { workspace = true }
 # Sensor fusion: fuse IMU + flow + AprilTag into a pose.
 sensor-merge = { workspace = true }
 imu-fusion = { workspace = true }
+# The IMU: found by name, set to 416 Hz, read from its FIFO (or one-shot).
+lsm6ds3 = { workspace = true }

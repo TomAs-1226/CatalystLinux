@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::scale::parse_number;
+use crate::scale::{nearest_frequency, parse_available, parse_number};
 use crate::{Error, Result};
 
 /// One `/sys/bus/iio/devices/iio:deviceN`.
@@ -50,6 +50,27 @@ pub fn list_devices(sys_root: &Path) -> Result<Vec<IioDevice>> {
 }
 
 impl IioDevice {
+    /// The device whose sysfs directory is `dir`, for callers that found it
+    /// some other way. A missing `name` file is an empty name.
+    pub fn at(dir: &Path) -> IioDevice {
+        let node = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let name = std::fs::read_to_string(dir.join("name")).map(|n| n.trim().to_owned()).unwrap_or_default();
+        IioDevice { dir: dir.to_path_buf(), name, node }
+    }
+
+    /// Set `sampling_frequency` to the value in `sampling_frequency_available`
+    /// nearest `hz`, written as the driver listed it, and return the rate the
+    /// device then reports. st_lsm6dsx refuses ([`Error::Busy`]) while the
+    /// device's buffer is enabled, by this program or another.
+    pub fn set_sampling_frequency_nearest(&self, hz: f64) -> Result<f64> {
+        let avail = parse_available(&self.read_text("sampling_frequency_available")?);
+        let (_, text) = nearest_frequency(&avail, hz).ok_or_else(|| {
+            Error::Invalid(format!("{}: no sampling rate for {hz} Hz in {avail:?}", self.dir.display()))
+        })?;
+        self.write("sampling_frequency", text)?;
+        self.read_number("sampling_frequency")
+    }
+
     /// An attribute's text, trimmed.
     pub fn read_text(&self, attr: &str) -> Result<String> {
         let p = self.dir.join(attr);
@@ -213,6 +234,33 @@ mod tests {
         assert_eq!(axis_scaling(d, "in_accel", "x").unwrap(), (0.5, 3.0));
         assert_eq!(axis_scaling(d, "in_accel", "y").unwrap(), (0.25, 3.0));
         assert!(matches!(axis_scaling(d, "in_anglvel", "x"), Err(Error::NotFound(_))));
+    }
+
+    #[test]
+    fn a_device_by_its_directory() {
+        let f = FakeRoot::new();
+        f.lsm6ds3_at_rest("iio:device4", "iio:device5");
+        let d = IioDevice::at(&f.path("sys/bus/iio/devices/iio:device4"));
+        assert_eq!((d.node.as_str(), d.name.as_str()), ("iio:device4", "lsm6ds3tr-c_accel"));
+        assert_eq!(d, list_devices(&f.path("sys")).unwrap()[0]);
+        assert_eq!(IioDevice::at(&f.path("sys/nowhere")).name, "");
+    }
+
+    #[test]
+    fn the_nearest_rate_is_written_as_listed() {
+        let f = FakeRoot::new();
+        f.lsm6ds3_at_rest("iio:device0", "iio:device1");
+        let d = IioDevice::at(&f.path("sys/bus/iio/devices/iio:device1"));
+        assert_eq!(d.set_sampling_frequency_nearest(400.0).unwrap(), 416.0);
+        assert_eq!(f.read("sys/bus/iio/devices/iio:device1/sampling_frequency"), "416.000000");
+        // The other device is untouched.
+        assert_eq!(f.read("sys/bus/iio/devices/iio:device0/sampling_frequency"), "104.000000\n");
+        assert!(matches!(d.set_sampling_frequency_nearest(0.0), Err(Error::Invalid(_))));
+        // No list of rates: not found, and nothing written.
+        f.files(&[("sys/bus/iio/devices/iio:device9/name", "adc\n")]);
+        let adc = IioDevice::at(&f.path("sys/bus/iio/devices/iio:device9"));
+        assert!(matches!(adc.set_sampling_frequency_nearest(416.0), Err(Error::NotFound(_))));
+        assert!(!adc.has("sampling_frequency"));
     }
 
     #[test]

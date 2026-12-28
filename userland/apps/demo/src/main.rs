@@ -26,21 +26,34 @@
 //!   /Catalyst/Demo/Pose                struct:Pose2d (fused pose)
 //!   /Catalyst/Demo/Velocity            double[3] vx, vy, omega
 //!   /Catalyst/Demo/Health              double[3] pos_sigma, heading_sigma, ok
-//!   /Catalyst/Demo/IMU/<axis>          raw accel/gyro (from IIO, if present)
+//!   /Catalyst/Demo/IMU/<axis>          accel (m/s²) / gyro (rad/s), 100 Hz: the
+//!                                      mean of the samples since the last one
 //!   /Catalyst/Demo/Summary             string (one-line board summary)
+//!
+//! The IMU (an LSM6DS3TR-C) is set to 416 Hz and read from its hardware FIFO
+//! when this program can have the IIO buffer, one-shot through sysfs when
+//! another program (ghostd with `--imu`) has it; see `imu.rs`. Every sample
+//! is fused; the pose, velocity and health go out at 10 Hz. While it streams,
+//! the mean of its samples is also written to `/run/catalyst/imu-latest` at
+//! 10 Hz (`lsm6ds3::latest`), because nobody else can read the IMU then.
+
+mod imu;
 
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver, TryRecvError};
+use std::sync::mpsc::{channel, sync_channel, Receiver, TryRecvError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 use benchmark::BenchResult;
 use catalyst_nt::{Publisher, Value};
-use imu_fusion::{Sample, Vec3};
 use sensor_merge::{MergeParams, Obs, PoseFuser};
 
-/// How often to publish a fused-pose / IMU sample.
-const SENSOR_EVERY: Duration = Duration::from_millis(100);
+/// How often the main loop runs, and so how often the IMU is published.
+const IMU_EVERY: Duration = Duration::from_millis(10);
+/// How often to share the streamed IMU at /run/catalyst/imu-latest.
+const SHARE_EVERY: Duration = Duration::from_millis(100);
+/// How often to publish the fused pose, velocity and health.
+const POSE_EVERY: Duration = Duration::from_millis(100);
 /// How often to try the server again after it went away.
 const RECONNECT_EVERY: Duration = Duration::from_secs(5);
 
@@ -124,11 +137,7 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
 /// Whether the service whose pidfile this is runs: the file names a process
 /// that exists under `proc_root` (`/proc`).
 fn service_running(pidfile: &Path, proc_root: &Path) -> bool {
-    std::fs::read_to_string(pidfile)
-        .ok()
-        .and_then(|s| s.trim().parse::<u32>().ok())
-        .filter(|pid| *pid > 0)
-        .is_some_and(|pid| proc_root.join(pid.to_string()).exists())
+    imu::live_pid(pidfile, proc_root).is_some()
 }
 
 /// When the benchmark suite runs next.
@@ -166,43 +175,6 @@ fn bench_suite(skip_multicore: bool) -> Vec<BenchResult> {
     out
 }
 
-/// Read the first line of a sysfs file, trimmed.
-fn read_line(p: &Path) -> Option<String> {
-    std::fs::read_to_string(p).ok().map(|s| s.trim().to_string())
-}
-
-/// The scale files an IIO raw value may have: its own (`in_accel_x_scale`),
-/// else its type's (`in_accel_scale`, as st_lsm6dsx has).
-fn scale_names(axis_raw: &str) -> [String; 2] {
-    let base = axis_raw.trim_end_matches("_raw");
-    let shared = base.rsplit_once('_').map(|(t, _)| t).unwrap_or(base);
-    [format!("{base}_scale"), format!("{shared}_scale")]
-}
-
-/// Read a signed IIO raw value scaled to its unit, given the *raw* file name.
-fn read_iio(dev: &Path, axis_raw: &str) -> Option<f64> {
-    let raw = read_line(&dev.join(axis_raw))?.parse::<f64>().ok()?;
-    let scale = scale_names(axis_raw)
-        .iter()
-        .find_map(|n| read_line(&dev.join(n)).and_then(|s| s.parse::<f64>().ok()))
-        .unwrap_or(1.0);
-    Some(raw * scale)
-}
-
-/// Locate the accel / gyro IIO device directory by its `name`.
-fn find_iio(kind: &str) -> Option<PathBuf> {
-    let rd = std::fs::read_dir("/sys/bus/iio/devices").ok()?;
-    for e in rd.filter_map(|e| e.ok()) {
-        let p = e.path();
-        if let Some(name) = read_line(&p.join("name")) {
-            if name.to_ascii_lowercase().contains(kind) {
-                return Some(p);
-            }
-        }
-    }
-    None
-}
-
 fn publish_bench(p: &mut Publisher, results: &[BenchResult], summary: &str) {
     for r in results {
         let _ = p.set(&format!("Demo/Bench/{}", r.name), Value::Double(r.value));
@@ -232,13 +204,31 @@ fn main() {
     let mut last_bench: Option<(Vec<BenchResult>, String)> = None;
 
     let mut fuser = PoseFuser::new(MergeParams::default());
-    let mut last_sensor = Instant::now();
-    // IMU devices, resolved once (absent -> None).
-    let accel = find_iio("accel");
-    let gyro = find_iio("gyro");
-    if accel.is_none() || gyro.is_none() {
-        eprintln!("catalyst-demo: no IIO accelerometer and gyro: publishing benchmarks only");
+    let mut fused_any = false;
+    let mut last_pose = Instant::now();
+    let mut mean = imu::Mean::default();
+    // While this program holds the IMU's buffer nobody else can read the IMU,
+    // so it shares the mean of its streamed samples at 10 Hz (telemetryd reads it).
+    let mut shared = imu::Mean::default();
+    let mut share = imu::Share::new(
+        Path::new("/").join(lsm6ds3::latest::LATEST_PATH),
+        PathBuf::from("/proc"),
+    );
+    let mut last_share = Instant::now();
+    // The IMU thread: finds the IMU, sets 416 Hz, streams or reads one-shot,
+    // and says on stderr what it is doing. Room for ~5 s of samples; a stalled
+    // main loop drops the newest rather than block the reader.
+    let (imu_tx, imu_rx) = sync_channel(2048);
+    let paths = imu::Paths {
+        sys: PathBuf::from(lsm6ds3::SYS_ROOT),
+        dev: PathBuf::from(lsm6ds3::DEV_ROOT),
+        proc_root: PathBuf::from("/proc"),
+        ghost_pidfile: args.ghost_pidfile.clone(),
+    };
+    if let Err(e) = thread::Builder::new().name("demo-imu".into()).spawn(move || imu::run(paths, imu_tx)) {
+        eprintln!("catalyst-demo: cannot start the IMU reader ({e}): publishing benchmarks only");
     }
+    let mut next_tick = Instant::now();
 
     let mut nt: Option<Publisher> = None;
     let mut last_try: Option<Instant> = None;
@@ -306,55 +296,44 @@ fn main() {
             }
         }
 
-        // --- sensor / fusion (every SENSOR_EVERY) ---
-        if now.duration_since(last_sensor) >= SENSOR_EVERY {
-            let dt = now.duration_since(last_sensor).as_secs_f64();
-            last_sensor = now;
-
-            // Read the LSM6DS3 accel + gyro (m/s² and rad/s) if present.
-            let mut obs = None;
-            if let (Some(a), Some(g)) = (&accel, &gyro) {
-                let ax = read_iio(a, "in_accel_x_raw");
-                let ay = read_iio(a, "in_accel_y_raw");
-                let az = read_iio(a, "in_accel_z_raw");
-                let gx = read_iio(g, "in_anglvel_x_raw");
-                let gy = read_iio(g, "in_anglvel_y_raw");
-                let gz = read_iio(g, "in_anglvel_z_raw");
-
-                if let (Some(ax), Some(ay), Some(az), Some(p)) = (ax, ay, az, nt.as_mut()) {
-                    for (k, v) in [("AccelX", ax), ("AccelY", ay), ("AccelZ", az)] {
-                        let _ = p.set(&format!("Demo/IMU/{k}"), Value::Double(v));
-                    }
-                }
-                if let (Some(gx), Some(gy), Some(gz)) = (gx, gy, gz) {
-                    if let Some(p) = nt.as_mut() {
-                        for (k, v) in [("GyroX", gx), ("GyroY", gy), ("GyroZ", gz)] {
-                            let _ = p.set(&format!("Demo/IMU/{k}"), Value::Double(v));
-                        }
-                    }
-                    obs = Some(Obs::Imu(Sample {
-                        ang_vel: Vec3::new(gx as f32, gy as f32, gz as f32),
-                        lin_acc: Vec3::new(ax.unwrap_or(0.0) as f32, ay.unwrap_or(0.0) as f32, az.unwrap_or(0.0) as f32),
-                    }));
-                }
+        // --- IMU: fuse every sample; publish the mean at 100 Hz ---
+        for t in imu_rx.try_iter() {
+            fuser.update(t.dt, Obs::Imu(t.sample));
+            fused_any = true;
+            mean.add(&t.sample);
+            if t.streamed {
+                shared.add(&t.sample);
             }
+        }
+        if now.duration_since(last_share) >= SHARE_EVERY {
+            last_share = now;
+            if let Some((v, _)) = shared.take() {
+                share.write(v);
+            }
+        }
+        if let (Some((v, _)), Some(p)) = (mean.take(), nt.as_mut()) {
+            let names = ["AccelX", "AccelY", "AccelZ", "GyroX", "GyroY", "GyroZ"];
+            for (k, v) in names.iter().zip(v) {
+                let _ = p.set(&format!("Demo/IMU/{k}"), Value::Double(v));
+            }
+        }
 
-            // Fuse and publish the pose.
-            if let Some(o) = obs {
-                let fused = fuser.update(dt, o);
-                if let Some(p) = nt.as_mut() {
-                    let _ = p.set_pose2d("Demo/Pose", fused.pose.x, fused.pose.y, fused.pose.theta_deg.to_radians());
-                    let (vx, vy, w) = fuser.velocity();
-                    let _ = p.set("Demo/Velocity", Value::DoubleArray(vec![vx, vy, w]));
-                    let _ = p.set(
-                        "Demo/Health",
-                        Value::DoubleArray(vec![
-                            fused.pos_sigma(),
-                            fused.heading_sigma_deg(),
-                            if fused.ok { 1.0 } else { 0.0 },
-                        ]),
-                    );
-                }
+        // --- the fused pose, velocity and health (every POSE_EVERY) ---
+        if fused_any && now.duration_since(last_pose) >= POSE_EVERY {
+            last_pose = now;
+            let fused = fuser.estimate();
+            if let Some(p) = nt.as_mut() {
+                let _ = p.set_pose2d("Demo/Pose", fused.pose.x, fused.pose.y, fused.pose.theta_deg.to_radians());
+                let (vx, vy, w) = fuser.velocity();
+                let _ = p.set("Demo/Velocity", Value::DoubleArray(vec![vx, vy, w]));
+                let _ = p.set(
+                    "Demo/Health",
+                    Value::DoubleArray(vec![
+                        fused.pos_sigma(),
+                        fused.heading_sigma_deg(),
+                        if fused.ok { 1.0 } else { 0.0 },
+                    ]),
+                );
             }
         }
 
@@ -367,7 +346,12 @@ fn main() {
                 last_try = Some(Instant::now());
             }
         }
-        thread::sleep(Duration::from_millis(20));
+        // A fixed 10 ms tick; when it falls behind (a slow flush), start again from now.
+        next_tick += IMU_EVERY;
+        match next_tick.checked_duration_since(Instant::now()) {
+            Some(rest) => thread::sleep(rest),
+            None => next_tick = Instant::now(),
+        }
     }
 }
 
@@ -458,12 +442,6 @@ mod tests {
         std::fs::write(&pidfile, "garbage").unwrap();
         assert!(!service_running(&pidfile, &proc_root));
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn iio_scale_falls_back_to_the_types_own() {
-        assert_eq!(scale_names("in_accel_x_raw"), ["in_accel_x_scale".to_string(), "in_accel_scale".to_string()]);
-        assert_eq!(scale_names("in_anglvel_z_raw")[1], "in_anglvel_scale");
     }
 
     #[test]

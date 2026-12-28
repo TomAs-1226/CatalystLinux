@@ -120,6 +120,18 @@ pub struct Inputs {
     pub imu: Option<imu_fusion::Sample>,
 }
 
+/// How long ghostd waits before trying to open the Arc's IMU stream again,
+/// given how long ago the first try failed: every second for the first 20 s
+/// (catalyst-demo gives the buffer up when ghostd starts; a driver may still
+/// be probing), then every 10 s.
+pub fn imu_retry_delay(since_first_failure: std::time::Duration) -> std::time::Duration {
+    if since_first_failure < std::time::Duration::from_secs(20) {
+        std::time::Duration::from_secs(1)
+    } else {
+        std::time::Duration::from_secs(10)
+    }
+}
+
 /// Fold one cycle's IMU samples into one: the gyro averaged, and the
 /// accelerometer sample with the largest planar acceleration, so a jolt
 /// between two cycles is not averaged away before `recovery` sees it.
@@ -286,6 +298,15 @@ impl LiveGhost {
 mod tests {
     use super::*;
     use recovery::RebuildState;
+
+    #[test]
+    fn the_imu_is_retried_every_second_then_every_ten() {
+        use std::time::Duration;
+        assert_eq!(imu_retry_delay(Duration::ZERO), Duration::from_secs(1));
+        assert_eq!(imu_retry_delay(Duration::from_millis(19_999)), Duration::from_secs(1));
+        assert_eq!(imu_retry_delay(Duration::from_secs(20)), Duration::from_secs(10));
+        assert_eq!(imu_retry_delay(Duration::from_secs(3600)), Duration::from_secs(10));
+    }
 
     fn sample(t: f64, x: f64, y: f64, th: f64) -> Sample {
         Sample { t, pose: Pose2 { x, y, theta_deg: th } }
