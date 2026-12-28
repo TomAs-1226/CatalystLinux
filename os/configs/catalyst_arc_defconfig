@@ -100,6 +100,8 @@ BR2_PACKAGE_HOST_RUSTC=y
 BR2_PACKAGE_CATALYST_ARC_RUN=y
 # Catalyst Ghost (ghostd): off until /data/catalyst/ghostd.conf turns it on.
 BR2_PACKAGE_CATALYST_GHOSTD=y
+# telemetryd: the read-only dashboard on port 5805, and catalyst-bench.
+BR2_PACKAGE_CATALYST_TELEMETRYD=y
 
 # --- the card ---
 BR2_TARGET_ROOTFS_EXT2=y

@@ -1,0 +1,38 @@
+# telemetryd, the Arc's read-only dashboard: what catalyst-telemetryd starts.
+#
+# It runs without this file, with the values below. To change them:
+#
+#   cp /etc/catalyst/telemetryd.conf.example /data/catalyst/telemetryd.conf
+#   vi /data/catalyst/telemetryd.conf
+#   rc-service catalyst-telemetryd restart
+#
+# It is read by /bin/sh: NAME=value, no spaces round the =. Values may hold
+# only letters, digits and . , : / + - _
+
+# no to leave it off.
+ENABLED=yes
+
+# The dashboard is http://<arc>:PORT/ (5805 is in FRC's team range 5800-5810).
+PORT=5805
+# 0.0.0.0 listens on every interface; an address limits it to that one.
+BIND=0.0.0.0
+
+# The CAN interface to listen to (receive only), or empty for none.
+CAN=can0
+
+# auto finds the IMU in /sys/bus/iio/devices; off; or one IIO device directory.
+IMU=auto
+
+# yes lets the dashboard's button run the benchmarks, which load all three
+# cores for a few seconds: never during a match.
+BENCH=no
+
+# Most dashboards connected at once.
+MAX_CLIENTS=4
+
+# The PMW3901 flow sensor. Its counters clear when read, so telemetryd reading
+# it takes the motion away from ghostd: leave FLOW empty while ghostd uses it.
+FLOW=
+FLOW_CPM=4000
+FLOW_OFFSET=0.0,0.0
+FLOW_SIGN=+1

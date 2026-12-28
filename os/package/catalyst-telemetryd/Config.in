@@ -1,0 +1,15 @@
+config BR2_PACKAGE_CATALYST_TELEMETRYD
+	bool "catalyst-telemetryd"
+	depends on BR2_PACKAGE_HOST_RUSTC_TARGET_ARCH_SUPPORTS
+	select BR2_PACKAGE_HOST_RUSTC
+	help
+	  telemetryd, the Arc's read-only monitor (userland/crates/telemetryd):
+	  reads the IMU through IIO, listens to the CAN bus (never sends)
+	  and the system's load and temperature, and serves a dashboard
+	  page and a WebSocket feed on TCP port 5805. Also installs
+	  catalyst-bench, the Arc's benchmarks from a shell
+	  (userland/crates/benchmark). Cross-built with cargo.
+
+	  The service catalyst-telemetryd starts at boot; settings in
+	  /data/catalyst/telemetryd.conf (see
+	  /etc/catalyst/telemetryd.conf.example).

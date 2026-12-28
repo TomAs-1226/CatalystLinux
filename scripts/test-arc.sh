@@ -9,6 +9,8 @@
 #  2. catalyst-status, against a made-up /proc, /sys and `ip` output.
 #  3. catalyst-can-set refuses rates that are not numbers.
 #  4. catalyst-ghostd: off by default, and `ghostd run`'s arguments from its config.
+#  5. catalyst-telemetryd: on by default, its environment from its config, and
+#     values that would reach OpenRC's eval refused.
 # (arc-run, the .arc runtime, is userland/crates/arc-runtime: `cargo test`.)
 set -eu
 
@@ -30,7 +32,7 @@ ok "every script parses"
 if command -v shellcheck >/dev/null 2>&1; then
 	# openrc-run scripts are sh with a few names defined by OpenRC.
 	if shellcheck -s sh -S error "$OV"/etc/init.d/catalyst-can "$OV"/usr/sbin/catalyst-can-set \
-		"$OV"/usr/bin/catalyst-status "$OV"/etc/init.d/catalyst-ghostd; then
+		"$OV"/usr/bin/catalyst-status "$OV"/etc/init.d/catalyst-ghostd "$OV"/etc/init.d/catalyst-telemetryd; then
 		ok "shellcheck (errors) on the 1.7.0 scripts"
 	else
 		bad "shellcheck"
@@ -126,10 +128,42 @@ else
 	bad "ghostd off with the example as shipped"
 fi
 sed 's/^ENABLED=no/ENABLED=yes/' "$OV/etc/catalyst/ghostd.conf.example" >"$T/on.conf"
-want="run: /usr/bin/ghostd run --rio 10.58.5.2 --deploy /data/ghost/deploy --name auto-left --base Ghost/Rebuilt --flow /dev/spidev1.1 --flow-cpm 4000 --flow-offset 0.0,0.0 --flow-sign +1"
+# The example as shipped leaves NAME empty (match use: pose and health only).
+want="run: /usr/bin/ghostd run --rio 10.58.5.2 --base Ghost/Rebuilt --flow /dev/spidev1.1 --flow-cpm 4000 --flow-offset 0.0,0.0 --flow-sign +1"
 if [ "$(ghost "$T/on.conf")" = "$want" ]; then ok "ghostd run's arguments"; else bad "ghostd run's arguments"; ghost "$T/on.conf"; fi
-printf 'ENABLED=yes\nRIO=10.0.0.2\n' >"$T/half.conf"
-if ghost "$T/half.conf" | grep -q '^error: .*needs RIO, DEPLOY and NAME'; then ok "ghostd refuses a half config"; else bad "ghostd refuses a half config"; fi
+sed 's/^NAME=$/NAME=auto-left/' "$T/on.conf" >"$T/follow.conf"
+want="run: /usr/bin/ghostd run --rio 10.58.5.2 --deploy /data/ghost/deploy --name auto-left --base Ghost/Rebuilt --flow /dev/spidev1.1 --flow-cpm 4000 --flow-offset 0.0,0.0 --flow-sign +1"
+if [ "$(ghost "$T/follow.conf")" = "$want" ]; then ok "ghostd run's arguments with a ghost"; else bad "ghostd run's arguments with a ghost"; ghost "$T/follow.conf"; fi
+printf 'ENABLED=yes\n' >"$T/half.conf"
+if ghost "$T/half.conf" | grep -q '^error: .*needs RIO'; then ok "ghostd refuses a config without RIO"; else bad "ghostd refuses a config without RIO"; fi
+printf 'ENABLED=yes\nRIO=10.0.0.2\nNAME=x\n' >"$T/half2.conf"
+if ghost "$T/half2.conf" | grep -q '^error: .*NAME needs DEPLOY'; then ok "ghostd refuses NAME without DEPLOY"; else bad "ghostd refuses NAME without DEPLOY"; fi
+
+# --- 5. catalyst-telemetryd: on by default, read-only settings, no injection ---
+tele() {
+	CATALYST_TELEMETRYD_CONF="$1" sh -c '
+		einfo() { echo "info: $*"; }; eerror() { echo "error: $*"; }
+		default_start() { echo "run: $command $command_args"; }
+		. "$0"; start' "$OV/etc/init.d/catalyst-telemetryd"
+}
+want="run: /usr/bin/env TELEMETRYD_BIND=0.0.0.0 TELEMETRYD_PORT=5805 TELEMETRYD_CAN=can0 TELEMETRYD_IMU=auto TELEMETRYD_BENCH=0 TELEMETRYD_MAX_CLIENTS=4 /usr/bin/telemetryd"
+if [ "$(tele "$T/none.conf")" = "$want" ]; then ok "telemetryd on by default"; else bad "telemetryd on by default"; tele "$T/none.conf"; fi
+if [ "$(tele "$OV/etc/catalyst/telemetryd.conf.example")" = "$want" ]; then
+	ok "telemetryd example as shipped = the defaults"
+else
+	bad "telemetryd example as shipped = the defaults"; tele "$OV/etc/catalyst/telemetryd.conf.example"
+fi
+printf 'ENABLED=no\n' >"$T/t-off.conf"
+if tele "$T/t-off.conf" | grep -q '^info: telemetryd is off'; then ok "telemetryd ENABLED=no"; else bad "telemetryd ENABLED=no"; fi
+printf 'PORT=5806\nCAN=\nBENCH=yes\nFLOW=/dev/spidev1.1\nFLOW_SIGN=-1\n' >"$T/t-on.conf"
+want="run: /usr/bin/env TELEMETRYD_BIND=0.0.0.0 TELEMETRYD_PORT=5806 TELEMETRYD_CAN= TELEMETRYD_IMU=auto TELEMETRYD_BENCH=1 TELEMETRYD_MAX_CLIENTS=4 TELEMETRYD_FLOW=/dev/spidev1.1 TELEMETRYD_FLOW_SIGN=-1 /usr/bin/telemetryd"
+if [ "$(tele "$T/t-on.conf")" = "$want" ]; then ok "telemetryd settings from its config"; else bad "telemetryd settings from its config"; tele "$T/t-on.conf"; fi
+for v in 'PORT="5805;reboot"' 'CAN="can0 /bin/sh"' "IMU='\$(id)'"; do
+	printf '%s\n' "$v" >"$T/t-bad.conf"
+	if out=$(tele "$T/t-bad.conf"); then bad "telemetryd should refuse $v"; else
+		echo "$out" | grep -q '^error: .*characters it may not' && ok "telemetryd refuses $v" || bad "telemetryd refuses $v ($out)"
+	fi
+done
 
 echo
 if [ "$fail" -eq 0 ]; then echo "test-arc: all passed"; else echo "test-arc: $fail failed"; exit 1; fi

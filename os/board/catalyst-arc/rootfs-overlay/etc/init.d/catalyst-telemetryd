@@ -1,0 +1,77 @@
+#!/sbin/openrc-run
+# telemetryd: the Arc's read-only monitor. Serves the dashboard page at
+# http://<arc>:5805/ and its live feed at ws://<arc>:5805/ws, from the IMU
+# (IIO), the CAN bus (receive only: it never sends a frame) and the system's
+# load and temperature. No passwords and nothing to keep secret: anyone on the
+# robot network can look, nobody can change anything (benchmarks, which load
+# every core, stay off unless BENCH=yes).
+#
+# On by default. /data/catalyst/telemetryd.conf, if present, changes it
+# (a commented example is /etc/catalyst/telemetryd.conf.example); ENABLED=no
+# turns it off. It runs at a lower priority than ghostd, and is restarted if
+# it stops; what it prints goes to the system log (`logread | grep telemetryd`).
+
+description="Catalyst telemetry dashboard (telemetryd)"
+supervisor=supervise-daemon
+command=/usr/bin/env
+pidfile=/run/catalyst-telemetryd.pid
+respawn_delay=5
+respawn_max=0
+nicelevel=10
+output_logger="logger -t telemetryd"
+error_logger="logger -t telemetryd -p user.err"
+
+CONF=${CATALYST_TELEMETRYD_CONF:-/data/catalyst/telemetryd.conf}
+
+depend() {
+	need catalyst-early
+	after catalyst-late catalyst-net catalyst-can catalyst-ghostd
+}
+
+# Values end up on a command line OpenRC evaluates, so each is held to
+# letters, digits and . , : / + - _ (no spaces, quotes or ;).
+plain() {
+	case "$2" in
+	*[!A-Za-z0-9.,:/+_-]*)
+		eerror "$CONF: $1='$2' has characters it may not"
+		return 1
+		;;
+	esac
+}
+
+# Sets command_args from the config. 0: run it; 1: off; 2: set up wrong.
+telemetry_args() {
+	ENABLED=yes PORT=5805 BIND=0.0.0.0 CAN=can0 IMU=auto BENCH=no MAX_CLIENTS=4
+	FLOW= FLOW_CPM= FLOW_OFFSET= FLOW_SIGN=
+	# shellcheck disable=SC1090
+	[ -r "$CONF" ] && . "$CONF"
+	[ "$ENABLED" = yes ] || return 1
+	for v in PORT BIND CAN IMU BENCH MAX_CLIENTS FLOW FLOW_CPM FLOW_OFFSET FLOW_SIGN; do
+		eval "plain $v \"\$$v\"" || return 2
+	done
+	case "$BENCH" in yes) bench=1 ;; *) bench=0 ;; esac
+	command_args="TELEMETRYD_BIND=$BIND TELEMETRYD_PORT=$PORT TELEMETRYD_CAN=$CAN TELEMETRYD_IMU=$IMU"
+	command_args="$command_args TELEMETRYD_BENCH=$bench TELEMETRYD_MAX_CLIENTS=$MAX_CLIENTS"
+	if [ -n "$FLOW" ]; then
+		command_args="$command_args TELEMETRYD_FLOW=$FLOW"
+		[ -n "$FLOW_CPM" ] && command_args="$command_args TELEMETRYD_FLOW_CPM=$FLOW_CPM"
+		[ -n "$FLOW_OFFSET" ] && command_args="$command_args TELEMETRYD_FLOW_OFFSET=$FLOW_OFFSET"
+		[ -n "$FLOW_SIGN" ] && command_args="$command_args TELEMETRYD_FLOW_SIGN=$FLOW_SIGN"
+	fi
+	command_args="$command_args /usr/bin/telemetryd"
+	return 0
+}
+
+start() {
+	telemetry_args
+	case $? in
+	1) einfo "telemetryd is off ($CONF: ENABLED=no)"; return 0 ;;
+	2) return 1 ;;
+	esac
+	default_start
+}
+
+stop() {
+	[ -e "$pidfile" ] || return 0
+	default_stop
+}

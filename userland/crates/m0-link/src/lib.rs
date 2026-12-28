@@ -34,6 +34,12 @@
 //! - gyro:  `rad/s × 100000` (`i32`), 1 LSB = 0.00001 rad/s
 //! - temp:  `°C × 100`       (`i16`), 1 LSB = 0.01 °C
 //! - time:  `µs` since M0 boot (`u32`); the A7 does clock sync, see below
+//!
+//! There is no M0 firmware yet and no `/dev/rpmsg*` backend in this crate:
+//! it does no I/O. A backend implements [`M0Channel`]; until the firmware
+//! answers, the A7 side must treat the M0 as absent (telemetryd reports
+//! `m0_present: false` when no `/dev/rpmsg*` exists). Nothing here loads
+//! firmware or touches the `rockchip,amp` driver.
 
 #![forbid(unsafe_code)]
 #![allow(clippy::needless_range_loop)]
@@ -46,6 +52,8 @@ pub const HEADER_LEN: usize = 10;
 /// One rpmsg message must fit a 512-byte vring buffer; leave headroom for the
 /// rpmsg/virtio header and our 10-byte frame header.
 pub const MAX_PAYLOAD: usize = 480;
+// A whole frame fits a 512-byte rpmsg buffer after its 16-byte rpmsg header.
+const _: () = assert!(HEADER_LEN + MAX_PAYLOAD <= 512 - 16);
 
 pub const ACCEL_SCALE: f32 = 1e-3; // m/s² per LSB
 pub const GYRO_SCALE: f32 = 1e-5; // rad/s per LSB
@@ -77,6 +85,11 @@ pub enum MsgType {
 }
 
 impl MsgType {
+    /// Whether the M0 sends this type (bit 7 set).
+    pub fn from_m0(self) -> bool {
+        (self as u8) & 0x80 != 0
+    }
+
     pub fn from_u8(v: u8) -> Option<Self> {
         Some(match v {
             0x01 => MsgType::StartAcq,
@@ -101,16 +114,23 @@ impl MsgType {
 // ---------------------------------------------------------------------------
 
 /// A7 → M0: start (or restart) acquisition.
+///
+/// Wire layout (4 bytes): `sources` u8, `enc_mode` u8, `imu_hz` u16 LE.
+/// `imu_hz` is a `u16` because the LSM6DS3's rates (104…6667 Hz) do not fit
+/// in a byte.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StartAcq {
     /// Bitmask of sources to run: bit0 = IMU, bit1 = encoders, bit2 = CAN (reserved).
     pub sources: u8,
-    /// Requested IMU sample rate, Hz. 0 = fastest the part allows, 0xFF = leave IMU off.
-    pub imu_hz: u8,
     /// Quadrature decode factor: 0 = x1, 1 = x2, 2 = x4.
     pub enc_mode: u8,
-    pub reserved: u8,
+    /// Requested IMU sample rate, Hz. 0 = fastest the part allows,
+    /// [`IMU_OFF`] = leave the IMU off.
+    pub imu_hz: u16,
 }
+
+/// [`StartAcq::imu_hz`] value that leaves the IMU off.
+pub const IMU_OFF: u16 = 0xFFFF;
 
 /// A7 → M0: sensor configuration. Sent once before [`MsgType::StartAcq`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -187,14 +207,17 @@ pub struct EncoderTick {
 }
 
 /// M0 → A7: periodic health.
+///
+/// Wire layout (16 bytes): `t_m0_us` u32, `state` u8, `cpu_load_pct` u8,
+/// `imu_hz` u16, `enc_hz` u16, `dropped` u16, `overrun` u16, `temp_m0_c` i16.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Telemetry {
     pub t_m0_us: u32,
     /// 0 = idle, 1 = acquiring, 2 = error.
     pub state: u8,
-    pub imu_hz: u8, // actual IMU rate, Hz
-    pub enc_hz: u8, // actual encoder rate, Hz
     pub cpu_load_pct: u8,
+    pub imu_hz: u16, // actual IMU rate, Hz
+    pub enc_hz: u16, // actual encoder rate, Hz
     pub dropped: u16, // samples dropped by the M0 (buffer full)
     pub overrun: u16, // sensor FIFO overruns
     pub temp_m0_c: i16, // °C × 100, if the M0 can read its own temperature
@@ -230,10 +253,11 @@ pub enum Msg {
     StartAcq(StartAcq),
     Stop,
     Config(ImuConfig),
-    /// Both `0x04` (A7→M0) and `0x85` (M0→A7) decode to this: the payload is
-    /// identical, and the direction is known from context (the A7 sends `Ack`,
-    /// receives `AckM0`).
+    /// `0x04`, A7 → M0.
     Ack(Ack),
+    /// `0x85`, M0 → A7. Same payload as [`Msg::Ack`]; kept apart so a frame
+    /// re-encodes to the bytes it was decoded from.
+    AckM0(Ack),
     TimeSync(TimeSync),
     Ping,
     ImuSample(ImuSample),
@@ -250,6 +274,7 @@ impl Msg {
             Msg::Stop => MsgType::Stop,
             Msg::Config(_) => MsgType::Config,
             Msg::Ack(_) => MsgType::Ack,
+            Msg::AckM0(_) => MsgType::AckM0,
             Msg::TimeSync(_) => MsgType::TimeSync,
             Msg::Ping => MsgType::Ping,
             Msg::ImuSample(_) => MsgType::ImuSample,
@@ -265,7 +290,7 @@ impl Msg {
             Msg::StartAcq(s) => s.push(out),
             Msg::Stop => {}
             Msg::Config(c) => c.push(out),
-            Msg::Ack(a) => a.push(out),
+            Msg::Ack(a) | Msg::AckM0(a) => a.push(out),
             Msg::TimeSync(t) => t.push(out),
             Msg::Ping => {}
             Msg::ImuSample(s) => s.push(out),
@@ -281,7 +306,8 @@ impl Msg {
             MsgType::StartAcq => Msg::StartAcq(StartAcq::pull(cur)?),
             MsgType::Stop => Msg::Stop,
             MsgType::Config => Msg::Config(ImuConfig::pull(cur)?),
-            MsgType::Ack | MsgType::AckM0 => Msg::Ack(Ack::pull(cur)?),
+            MsgType::Ack => Msg::Ack(Ack::pull(cur)?),
+            MsgType::AckM0 => Msg::AckM0(Ack::pull(cur)?),
             MsgType::TimeSync => Msg::TimeSync(TimeSync::pull(cur)?),
             MsgType::Ping => Msg::Ping,
             MsgType::ImuSample => Msg::ImuSample(ImuSample::pull(cur)?),
@@ -365,16 +391,14 @@ impl<'a> Cur<'a> {
 impl StartAcq {
     fn push(&self, out: &mut Vec<u8>) {
         push_u8(out, self.sources);
-        push_u8(out, self.imu_hz);
         push_u8(out, self.enc_mode);
-        push_u8(out, self.reserved);
+        push_u16(out, self.imu_hz);
     }
     fn pull(c: &mut Cur) -> Result<Self, DecodeError> {
         Ok(StartAcq {
             sources: c.u8()?,
-            imu_hz: c.u8()?,
             enc_mode: c.u8()?,
-            reserved: c.u8()?,
+            imu_hz: c.u16()?,
         })
     }
 }
@@ -486,9 +510,9 @@ impl Telemetry {
     fn push(&self, out: &mut Vec<u8>) {
         push_u32(out, self.t_m0_us);
         push_u8(out, self.state);
-        push_u8(out, self.imu_hz);
-        push_u8(out, self.enc_hz);
         push_u8(out, self.cpu_load_pct);
+        push_u16(out, self.imu_hz);
+        push_u16(out, self.enc_hz);
         push_u16(out, self.dropped);
         push_u16(out, self.overrun);
         push_i16(out, self.temp_m0_c);
@@ -497,9 +521,9 @@ impl Telemetry {
         Ok(Telemetry {
             t_m0_us: c.u32()?,
             state: c.u8()?,
-            imu_hz: c.u8()?,
-            enc_hz: c.u8()?,
             cpu_load_pct: c.u8()?,
+            imu_hz: c.u16()?,
+            enc_hz: c.u16()?,
             dropped: c.u16()?,
             overrun: c.u16()?,
             temp_m0_c: c.i16()?,
@@ -694,13 +718,25 @@ impl<C: M0Channel> M0Link<C> {
         }
     }
 
-    /// Block until a message arrives (a busy-loop; a real backend should sleep
-    /// or park between polls).
-    pub fn recv(&mut self) -> Result<Frame, LinkError<C::Error>> {
+    /// Wait up to `timeout` for a frame, polling the channel every `poll`
+    /// (sleeping in between, never spinning). `Ok(None)` when nothing came:
+    /// with no M0 firmware that is what every call returns, so no caller may
+    /// wait without a bound.
+    pub fn recv_timeout(
+        &mut self,
+        timeout: std::time::Duration,
+        poll: std::time::Duration,
+    ) -> Result<Option<Frame>, LinkError<C::Error>> {
+        let deadline = std::time::Instant::now() + timeout;
         loop {
             if let Some(f) = self.try_recv()? {
-                return Ok(f);
+                return Ok(Some(f));
             }
+            let now = std::time::Instant::now();
+            if now >= deadline {
+                return Ok(None);
+            }
+            std::thread::sleep(poll.min(deadline - now).max(std::time::Duration::from_micros(100)));
         }
     }
 
@@ -724,12 +760,17 @@ impl<C: M0Channel> M0Link<C> {
 
     // ---- M0 -> A7 helpers --------------------------------------------------
 
-    /// The next IMU sample, if one is buffered; other messages are skipped.
+    /// The next buffered IMU sample. Frames of other types ahead of it are
+    /// read and **discarded** (errors and telemetry included): a caller that
+    /// cares about them uses [`try_recv`](Self::try_recv). `Ok(None)` only
+    /// when the channel has nothing more buffered.
     pub fn next_imu(&mut self) -> Result<Option<ImuSample>, LinkError<C::Error>> {
-        Ok(match self.try_recv()? {
-            Some(Frame { msg: Msg::ImuSample(s), .. }) => Some(s),
-            _ => None,
-        })
+        while let Some(f) = self.try_recv()? {
+            if let Msg::ImuSample(s) = f.msg {
+                return Ok(Some(s));
+            }
+        }
+        Ok(None)
     }
 }
 
@@ -761,9 +802,18 @@ impl ImuSample {
     }
 
     /// The M0 timestamp as seconds since M0 boot (A7 then applies its clock
-    /// offset from [`TimeSync`]/[`TimeSyncResp`]).
-    pub fn t_m0_s(&self) -> f32 {
-        self.t_m0_us as f32 * 1e-6
+    /// offset from [`TimeSync`]/[`TimeSyncResp`]). `f64`: an `f32` keeps only
+    /// 24 bits, which past ~17 s is coarser than a microsecond and past an
+    /// hour coarser than a quarter millisecond.
+    pub fn t_m0_s(&self) -> f64 {
+        self.t_m0_us as f64 * 1e-6
+    }
+
+    /// Seconds from `prev` to `self` on the M0 clock, across the `u32`
+    /// microsecond wrap (~71.6 min). This, not [`t_m0_s`](Self::t_m0_s), is
+    /// the `dt` to hand `PoseFuser::update`.
+    pub fn dt_since(&self, prev: &ImuSample) -> f64 {
+        self.t_m0_us.wrapping_sub(prev.t_m0_us) as f64 * 1e-6
     }
 }
 
@@ -805,7 +855,7 @@ mod tests {
     #[test]
     fn every_variant_roundtrips() {
         let msgs = vec![
-            Msg::StartAcq(StartAcq { sources: 0b11, imu_hz: 1000, enc_mode: 2, reserved: 0 }),
+            Msg::StartAcq(StartAcq { sources: 0b11, enc_mode: 2, imu_hz: 1666 }),
             Msg::Stop,
             Msg::Config(ImuConfig {
                 imu_odr: 7,
@@ -818,6 +868,7 @@ mod tests {
                 reserved1: 0,
             }),
             Msg::Ack(Ack { acked_type: 0x03, status: 0, seq_echo: 7 }),
+            Msg::AckM0(Ack { acked_type: 0x01, status: 2, seq_echo: 0xFFFF }),
             Msg::TimeSync(TimeSync { t_a7_ns: 1_700_000_000_123_456_789, t_m0_echo: 99 }),
             Msg::Ping,
             Msg::EncoderTick(EncoderTick {
@@ -831,9 +882,9 @@ mod tests {
             Msg::Telemetry(Telemetry {
                 t_m0_us: 1,
                 state: 1,
-                imu_hz: 1000,
-                enc_hz: 50,
                 cpu_load_pct: 60,
+                imu_hz: 1666,
+                enc_hz: 500,
                 dropped: 2,
                 overrun: 3,
                 temp_m0_c: 4000,
@@ -845,7 +896,130 @@ mod tests {
             let bytes = encode(&msg, i as u16).unwrap();
             let f = decode(&bytes).unwrap();
             assert_eq!(f.msg, msg, "variant {i}");
+            // Decoding then re-encoding gives back the very same bytes.
+            assert_eq!(encode(&f.msg, f.seq).unwrap(), bytes, "variant {i}");
         }
+    }
+
+    // Golden frames, computed independently (Python) from the layout in the
+    // crate docs: the M0 firmware's C encoder must produce these bytes.
+    #[test]
+    fn golden_ping_frame() {
+        let b = encode(&Msg::Ping, 0x0102).unwrap();
+        assert_eq!(b, [0x4d, 0x30, 0x01, 0x06, 0x02, 0x01, 0x00, 0x00, 0x7a, 0x9a]);
+    }
+
+    #[test]
+    fn golden_m0_ack_frame() {
+        let b = [0x4d, 0x30, 0x01, 0x85, 0x09, 0x00, 0x04, 0x00, 0x2f, 0x49, 0x03, 0x00, 0x07, 0x00];
+        let f = decode(&b).unwrap();
+        assert_eq!(f.seq, 9);
+        assert_eq!(f.msg, Msg::AckM0(Ack { acked_type: 3, status: 0, seq_echo: 7 }));
+        assert!(MsgType::AckM0.from_m0() && !MsgType::Ack.from_m0());
+    }
+
+    #[test]
+    fn crc_single_bit_flips_are_caught() {
+        let good = encode(&Msg::TimeSync(TimeSync { t_a7_ns: 0x0123_4567_89AB_CDEF, t_m0_echo: 5 }), 3).unwrap();
+        for byte in 0..good.len() {
+            for bit in 0..8 {
+                let mut b = good.clone();
+                b[byte] ^= 1 << bit;
+                assert!(decode(&b).is_err(), "flip at byte {byte} bit {bit} accepted");
+            }
+        }
+    }
+
+    #[test]
+    fn garbage_never_panics() {
+        // Every prefix and a sweep of corrupted headers: errors, never a panic.
+        let good = encode(&Msg::Telemetry(Telemetry {
+            t_m0_us: 1, state: 1, cpu_load_pct: 2, imu_hz: 3, enc_hz: 4, dropped: 5, overrun: 6, temp_m0_c: -7,
+        }), 1).unwrap();
+        for n in 0..good.len() {
+            assert!(decode(&good[..n]).is_err());
+        }
+        for v in 0..=255u8 {
+            let mut b = good.clone();
+            b[3] = v; // type
+            let _ = decode(&b);
+            let mut b = good.clone();
+            b[6] = v; // payload length
+            b[7] = v;
+            let _ = decode(&b);
+        }
+        assert_eq!(decode(&[]), Err(DecodeError::Truncated));
+    }
+
+    #[test]
+    fn length_field_must_match_the_type() {
+        // A Ping header claiming a 4-byte payload, with a valid CRC: the
+        // frame is well formed but Ping carries nothing.
+        let mut b = vec![0x4d, 0x30, 0x01, 0x06, 0x00, 0x00, 0x04, 0x00];
+        let payload = [1u8, 2, 3, 4];
+        let c = crc16_update(crc16_ccitt(&b), &payload);
+        b.extend_from_slice(&c.to_le_bytes());
+        b.extend_from_slice(&payload);
+        assert_eq!(decode(&b), Err(DecodeError::TrailingBytes(4)));
+    }
+
+    /// A channel that has nothing: what the A7 sees with no M0 firmware.
+    struct Silent;
+    impl M0Channel for Silent {
+        type Error = ();
+        fn send_frame(&mut self, _: &[u8]) -> Result<(), ()> {
+            Ok(())
+        }
+        fn recv_frame(&mut self) -> Result<Option<Vec<u8>>, ()> {
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn a_silent_m0_times_out_instead_of_hanging() {
+        let mut link = M0Link::new(Silent);
+        let t = std::time::Instant::now();
+        let r = link.recv_timeout(std::time::Duration::from_millis(20), std::time::Duration::from_millis(5));
+        assert!(matches!(r, Ok(None)));
+        assert!(t.elapsed() < std::time::Duration::from_secs(2));
+        assert!(matches!(link.next_imu(), Ok(None)));
+    }
+
+    /// A queue of frames, to check `next_imu` skips to the IMU sample.
+    struct Queue(std::collections::VecDeque<Vec<u8>>);
+    impl M0Channel for Queue {
+        type Error = ();
+        fn send_frame(&mut self, f: &[u8]) -> Result<(), ()> {
+            self.0.push_back(f.to_vec());
+            Ok(())
+        }
+        fn recv_frame(&mut self) -> Result<Option<Vec<u8>>, ()> {
+            Ok(self.0.pop_front())
+        }
+    }
+
+    #[test]
+    fn next_imu_skips_other_frames_and_seq_advances() {
+        let imu = ImuSample {
+            t_m0_us: 10, seq: 1, accel_x: 1, accel_y: 2, accel_z: 3, gyro_x: 4, gyro_y: 5, gyro_z: 6, temp_c: 7, flags: 3,
+        };
+        let mut link = M0Link::new(Queue(Default::default()));
+        assert_eq!(link.send(&Msg::Ping).unwrap(), 0);
+        assert_eq!(link.send(&Msg::ImuSample(imu)).unwrap(), 1);
+        assert_eq!(link.next_imu().unwrap(), Some(imu));
+        assert_eq!(link.next_imu().unwrap(), None);
+    }
+
+    #[test]
+    fn dt_across_the_microsecond_wrap() {
+        let mut a = ImuSample {
+            t_m0_us: u32::MAX - 499, seq: 0, accel_x: 0, accel_y: 0, accel_z: 0, gyro_x: 0, gyro_y: 0, gyro_z: 0, temp_c: 0, flags: 0,
+        };
+        let mut b = a;
+        b.t_m0_us = 500;
+        assert!((b.dt_since(&a) - 0.001).abs() < 1e-12);
+        a.t_m0_us = 3_600_000_000;
+        assert!((a.t_m0_s() - 3600.0).abs() < 1e-9, "f64 keeps µs over an hour");
     }
 
     #[test]
@@ -899,7 +1073,7 @@ mod tests {
         let sample = s.to_sample();
         assert!((sample.lin_acc.x - 9.807).abs() < 1e-4);
         assert!((sample.ang_vel.z - 1.0).abs() < 1e-5);
-        assert!((s.t_m0_s() - 0.0).abs() < 1e-9);
+        assert_eq!(s.t_m0_s(), 0.0);
         // to_obs wraps it as an Imu observation.
         assert!(matches!(s.to_obs(), sensor_merge::Obs::Imu(_)));
     }

@@ -125,18 +125,18 @@ offset  size  字段
 14      2     period_us   u16 LE，最近一个完整周期时长 µs（测速），0=未知
 ```
 
-#### 2.4.3 `TELEMETRY`（0x83，M0→A7）—— 14 字节
+#### 2.4.3 `TELEMETRY`（0x83，M0→A7）—— 16 字节
 
 ```
 offset  size  字段
 0       4     t_m0_us     µs（u32 LE）
 4       1     state       0=idle, 1=acquiring, 2=error
-5       1     imu_hz      实际 IMU 采样率 Hz
-6       1     enc_hz      实际编码器速率 Hz
-7       1     cpu_load_pct M0 负载百分比
-8       2     dropped     u16 LE，M0 因发送缓冲满丢弃的采样数
-10      2     overrun     u16 LE，传感器 FIFO 溢出次数
-12      2     temp_m0_c   ℃ × 100（i16 LE），M0 内部温度（若可读）
+5       1     cpu_load_pct M0 负载百分比
+6       2     imu_hz      u16 LE，实际 IMU 采样率 Hz（LSM6DS3 可到 6667 Hz，u8 放不下）
+8       2     enc_hz      u16 LE，实际编码器速率 Hz
+10      2     dropped     u16 LE，M0 因发送缓冲满丢弃的采样数
+12      2     overrun     u16 LE，传感器 FIFO 溢出次数
+14      2     temp_m0_c   ℃ × 100（i16 LE），M0 内部温度（若可读）
 ```
 
 #### 2.4.4 `ERROR`（0x84，M0→A7）—— 8 字节
@@ -155,10 +155,12 @@ offset  size  字段
 ```
 offset  size  字段
 0       1     sources     bit0=IMU, bit1=编码器, bit2=CAN（预留）
-1       1     imu_hz      请求采样率 Hz；0=芯片最高，0xFF=不采 IMU
-2       1     enc_mode    正交倍频：0=x1, 1=x2, 2=x4
-3       1     reserved    = 0
+1       1     enc_mode    正交倍频：0=x1, 1=x2, 2=x4
+2       2     imu_hz      u16 LE，请求采样率 Hz；0=芯片最高，0xFFFF=不采 IMU
 ```
+
+> 2026-12-28 复审改动：原稿 `imu_hz` 是 u8，放不下 833/1666 Hz（原单测里的 1000 根本编译不过），
+> 改为 u16；`ACK`（0x04）与 `ACK_M0`（0x85）解码成两个不同的 `Msg` 变体，保证解码后再编码字节不变。
 
 #### 2.4.6 `CONFIG`（0x03，A7→M0）—— 8 字节
 
@@ -257,7 +259,8 @@ impl<C: M0Channel> M0Link<C> {
     pub fn new(chan: C) -> Self;
     pub fn send(&mut self, msg: &Msg) -> Result<u16, LinkError<C::Error>>;
     pub fn try_recv(&mut self) -> Result<Option<Frame>, LinkError<C::Error>>;
-    pub fn recv(&mut self) -> Result<Frame, LinkError<C::Error>>;
+    pub fn recv_timeout(&mut self, timeout: Duration, poll: Duration)
+        -> Result<Option<Frame>, LinkError<C::Error>>;   // 有界等待；没有固件时总是 Ok(None)
     pub fn start_acq(&mut self, req: StartAcq) -> Result<u16, LinkError<C::Error>>;
     pub fn stop(&mut self) -> Result<u16, LinkError<C::Error>>;
     pub fn configure(&mut self, cfg: ImuConfig) -> Result<u16, LinkError<C::Error>>;
@@ -269,7 +272,8 @@ impl<C: M0Channel> M0Link<C> {
 impl ImuSample {
     pub fn to_sample(&self) -> imu_fusion::Sample;   // rad/s + m/s²
     pub fn to_obs(&self) -> sensor_merge::Obs;        // Obs::Imu(...)
-    pub fn t_m0_s(&self) -> f32;                      // µs → s
+    pub fn t_m0_s(&self) -> f64;                      // µs → s（f64：f32 过一小时只剩 0.25 ms 精度）
+    pub fn dt_since(&self, prev: &ImuSample) -> f64;  // 两帧间隔 s，跨 u32 回绕
 }
 ```
 
@@ -281,19 +285,27 @@ use m0_link::{M0Link, M0Channel, ImuConfig, StartAcq, Msg};
 fn run<C: M0Channel>(link: &mut M0Link<C>) {
     link.configure(ImuConfig { imu_odr: 7, fs_accel: 2, fs_gyro: 3, imu_lpf: 1,
                                enc_mask: 0, telemetry_hz: 10, reserved0: 0, reserved1: 0 }).ok();
-    link.start_acq(StartAcq { sources: 0b01, imu_hz: 1000, enc_mode: 0, reserved: 0 }).ok();
+    link.start_acq(StartAcq { sources: 0b01, enc_mode: 0, imu_hz: 1666 }).ok();
 
-    let mut fuser = sensor_merge::PoseFuser::default();
+    let mut fuser = sensor_merge::PoseFuser::new(sensor_merge::MergeParams::default());
+    let mut prev: Option<m0_link::ImuSample> = None;
     loop {
-        if let Some(sample) = link.next_imu().ok().flatten() {
-            let obs = sample.to_obs();          // Obs::Imu(...)，已还原为 rad/s + m/s²
-            fuser.update(sample.t_m0_s() as f64, obs);
+        match link.next_imu() {
+            Ok(Some(sample)) => {
+                // update() 要的是距上次调用的 dt，不是绝对时间（原稿传了 t_m0_s，是错的）。
+                let dt = prev.map_or(0.0, |p| sample.dt_since(&p));
+                fuser.update(dt, sample.to_obs()); // Obs::Imu(...)，已还原为 rad/s + m/s²
+                prev = Some(sample);
+            }
+            // 没有数据时让出 CPU，不要空转。
+            Ok(None) => std::thread::sleep(std::time::Duration::from_micros(500)),
+            Err(_) => break,
         }
     }
 }
 ```
 
-> `next_imu` 目前是“只取 IMU 帧、其他消息跳过”；真实后端应按需分发 `Frame` 到不同处理分支
+> `next_imu` 读掉并**丢弃**排在 IMU 帧前面的其他消息；真实后端应按需分发 `Frame` 到不同处理分支
 > （`ENCODER_TICK` → 编码器、`TELEMETRY` → 监控、`ERROR` → 告警）。单测覆盖了全部消息的往返、CRC 校验值、
 > 坏帧拒绝与定点缩放。
 
