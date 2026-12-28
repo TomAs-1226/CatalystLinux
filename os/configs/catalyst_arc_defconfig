@@ -91,6 +91,9 @@ BR2_PACKAGE_LIBGPIOD=y
 BR2_PACKAGE_LIBGPIOD_TOOLS=y
 # Qwiic devices (i2cdetect, i2cget).
 BR2_PACKAGE_I2C_TOOLS=y
+# spidev_test, to read a sensor register by hand when a driver will not bind
+# (docs/telemetry/IMU上板测量.md).
+BR2_PACKAGE_SPI_TOOLS=y
 # resize2fs, to grow /data over the whole card on first boot.
 BR2_PACKAGE_E2FSPROGS=y
 BR2_PACKAGE_E2FSPROGS_RESIZE2FS=y

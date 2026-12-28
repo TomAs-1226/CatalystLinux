@@ -16,3 +16,6 @@ CONFIG_NTPD=y
 # udhcpd: hands the computer its address when the Arc is a USB network
 # adapter to it (the USB-C port, catalyst-usb).
 CONFIG_UDHCPD=y
+# devmem, to read a controller's registers by hand while bringing up the board
+# (docs/telemetry/IMU上板测量.md).
+CONFIG_DEVMEM=y
