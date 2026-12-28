@@ -19,6 +19,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod calibrate;
+
 use std::path::PathBuf;
 
 use ghost_replay::Sample;

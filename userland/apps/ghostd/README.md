@@ -72,6 +72,33 @@ watches and reports. The robot always keeps the final say.
 `Ghost`): FrcCatalyst's own `GhostReplay` publishes `Ghost/Pose`, and
 `CatalystGhost`'s Arc assist reads `Ghost/Rebuilt`.
 
+## Calibrate the flow sensor
+
+On the robot, disabled, on carpet, with the robot program running (ghostd reads
+its gyro on `/Catalyst/IMU/Yaw`):
+
+```sh
+ghostd calibrate --flow /dev/spidev1.1 --rio 10.58.5.2 --push-metres 1.5 --strafe-metres 1.0
+```
+
+It asks for three moves, each started and ended with Enter:
+
+1. **Push forward** a measured distance: counts per metre (`FLOW_CPM`) and how
+   the sensor is turned on the robot (`FLOW_ROTATE`, degrees).
+2. **Strafe left** a measured distance, without turning: whether the sensor
+   sees the carpet mirrored (`FLOW_MIRROR`), as a board fitted face-up would.
+   It also warns when the strafe's counts per metre differ from the push's by
+   more than 15%.
+3. **Spin on the spot**, at least a full turn: the sensor's offset from the
+   centre of rotation (`FLOW_OFFSET`), fitted against the gyro, and how much
+   travel is left after compensation (should be well under 1 mm per frame).
+
+It prints the `FLOW_*` lines for `/data/catalyst/ghostd.conf`. The offset is
+fitted as the gyro sees it, so a gyro with a reversed sign is already allowed
+for and `FLOW_SIGN` stays `+1`. Repeat each move twice; the numbers should
+agree within a few percent. The arithmetic is `src/calibrate.rs`, tested
+against a simulated sensor that is turned 90°, mirrored and off-centre.
+
 ## Tests
 
 `cargo test -p catalyst-ghostd`: obstacle parsing; a full rebuild that writes

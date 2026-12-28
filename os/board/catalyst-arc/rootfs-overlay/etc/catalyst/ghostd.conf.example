@@ -34,8 +34,11 @@ BASE=Ghost/Rebuilt
 # The PMW3901 on the FLOW header is /dev/spidev1.1 on the Arc. Leave FLOW
 # empty to run on the robot's heading and vision alone.
 FLOW=/dev/spidev1.1
-# Calibrate these on the robot (see userland/crates/flow-sensor):
+# Calibrate these on the robot with `ghostd calibrate --flow /dev/spidev1.1
+# --rio <address>` (push forward, strafe left, spin; it prints these lines):
 FLOW_CPM=4000
+FLOW_ROTATE=0
+FLOW_MIRROR=no
 FLOW_OFFSET=0.0,0.0
 FLOW_SIGN=+1
 

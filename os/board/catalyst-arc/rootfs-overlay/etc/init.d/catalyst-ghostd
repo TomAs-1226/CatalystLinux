@@ -47,6 +47,8 @@ ghost_args() {
 	if [ -n "$FLOW" ]; then
 		command_args="$command_args --flow $FLOW"
 		[ -n "$FLOW_CPM" ] && command_args="$command_args --flow-cpm $FLOW_CPM"
+		[ -n "$FLOW_ROTATE" ] && command_args="$command_args --flow-rotate $FLOW_ROTATE"
+		[ -n "$FLOW_MIRROR" ] && command_args="$command_args --flow-mirror $FLOW_MIRROR"
 		[ -n "$FLOW_OFFSET" ] && command_args="$command_args --flow-offset $FLOW_OFFSET"
 		[ -n "$FLOW_SIGN" ] && command_args="$command_args --flow-sign $FLOW_SIGN"
 	fi
