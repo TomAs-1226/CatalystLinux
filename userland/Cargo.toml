@@ -36,6 +36,8 @@ members = [
     "crates/recovery",
     "crates/benchmark",
     "crates/telemetryd",
+    # catalyst-cpu: the Arc's CPU clock, qualified by stress test (docs/arc-performance.md).
+    "crates/arc-cpu",
 ]
 
 [workspace.package]

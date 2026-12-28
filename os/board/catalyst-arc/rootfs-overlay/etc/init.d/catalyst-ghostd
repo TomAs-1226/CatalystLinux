@@ -19,6 +19,8 @@ output_logger="logger -t ghostd"
 error_logger="logger -t ghostd -p user.err"
 
 CONF=${CATALYST_GHOSTD_CONF:-/data/catalyst/ghostd.conf}
+# The core plan (/etc/catalyst/cpus.conf): ghostd alone on core 1, SCHED_FIFO.
+CPUS_LIB=${CATALYST_CPUS_LIB:-/usr/lib/catalyst/cpus.sh}
 
 depend() {
 	need catalyst-early
@@ -68,6 +70,8 @@ start() {
 	1) einfo "Catalyst Ghost is off ($CONF: ENABLED=yes turns it on)"; return 0 ;;
 	2) return 1 ;;
 	esac
+	# shellcheck disable=SC1090
+	[ -r "$CPUS_LIB" ] && . "$CPUS_LIB" && cpus_wrap rt
 	default_start
 }
 

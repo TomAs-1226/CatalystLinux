@@ -15,6 +15,7 @@
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/leds/common.h>
 #include <dt-bindings/pinctrl/rockchip.h>
+#include <dt-bindings/thermal/thermal.h>
 #include "rk3506.dtsi"
 
 / {
@@ -49,6 +50,31 @@
 		regulator-boot-on;
 		regulator-min-microvolt = <5000000>;
 		regulator-max-microvolt = <5000000>;
+	};
+
+	/*
+	 * VDD_0V9, the core rail: the CPU, the SoC logic (PMU_LOGIC_DVDD0V9)
+	 * and AVDD_0V9 together. An SY8089A1AAC buck from +5V whose feedback
+	 * divider (5.1k over 10k || 100k, CatalystArc tools/design4.py) sets
+	 * 0.6 V x (1 + 5.1 / 9.09) = 0.937 V. Fixed by resistors: no software,
+	 * kernel or bootloader can change it, so there is no overvolting on
+	 * this board. (The SY8089's 0.6 V reference is +-2 %, so a given board
+	 * sits somewhere in 0.92-0.96 V.)
+	 *
+	 * Being the CPU's supply is what lets cpufreq run at all: Rockchip's
+	 * cpufreq driver gives up without a cpu-supply. It also gates the
+	 * operating points: the OPP core marks unavailable every OPP whose
+	 * voltage window (for this chip's speed bin, read from its OTP) does
+	 * not contain 0.937 V.
+	 */
+	vdd_0v9: regulator-0v9 {
+		compatible = "regulator-fixed";
+		regulator-name = "vdd_0v9";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <937000>;
+		regulator-max-microvolt = <937000>;
+		vin-supply = <&vcc5v0_sys>;
 	};
 
 	vcc_3v3: regulator-3v3 {
@@ -142,24 +168,105 @@
 };
 
 /*
- * The core rail is fixed at 0.94 V, which holds the CPU to about 1.2 GHz:
- * the faster operating points are left out.
+ * The CPU's frequencies (docs/arc-performance.md).
+ *
+ * The A7s' clock is Rockchip's PVTPLL: a ring oscillator built to track
+ * the silicon's own speed at the voltage it gets. Each OPP picks a ring
+ * length; on this rail they differ only in how much Rockchip lengthens
+ * (slows) the ring for a fast chip. So the faster OPPs are not an
+ * overclock in the usual sense: they take back the slowing Rockchip
+ * applies to fast silicon, and on a slow chip they change nothing.
+ *
+ * Up to 1.2 GHz: Rockchip's own table at 0.90 V, below the rail for every
+ * speed bin. This is where the board boots and stays unless told otherwise.
+ *
+ * 1.296, 1.416 and 1.512 GHz are on but marked turbo-mode: cpufreq treats
+ * them as boost frequencies, and boost is off at boot. So the board always
+ * boots capped at 1.2 GHz, whatever /data says, and the kernel refuses
+ * them until catalyst-perf (or catalyst-cpu set) turns boost on. That
+ * happens only for a frequency this board passed `catalyst-cpu qualify` at,
+ * one step below the fastest that passed. On top of that the OPP core drops any of
+ * the three whose voltage for this chip's bin is above the 0.937 V rail.
+ *
+ * 1.608 GHz stays off: it programs the same ring and bus dividers as
+ * 1.512 GHz (clk-pvtpll.c, clk-rk3506.c), so it would only be a second
+ * name for it, and its voltage (0.95 V and up) is above the rail anyway.
  */
 &cpu0_opp_table {
+	/*
+	 * Rockchip raises every OPP to at least 0.95 V below 10 C. A fixed
+	 * 0.937 V rail cannot follow, and the voltage request would then fail
+	 * on every frequency change. Below 10 C the CPU stays on the same
+	 * rail as always; the PVTPLL slows with the silicon by itself.
+	 */
+	/delete-property/ rockchip,low-temp;
+	/delete-property/ rockchip,low-temp-min-volt;
+
 	opp-1296000000 {
-		status = "disabled";
+		turbo-mode;
 	};
 
 	opp-1416000000 {
-		status = "disabled";
+		turbo-mode;
 	};
 
 	opp-1512000000 {
-		status = "disabled";
+		turbo-mode;
 	};
 
 	opp-1608000000 {
 		status = "disabled";
+	};
+};
+
+/*
+ * The CPU supply, and the CPUs as a cooling device for the thermal zone
+ * below (cpufreq-dt registers the policy as one when #cooling-cells is set).
+ */
+&cpu0 {
+	cpu-supply = <&vdd_0v9>;
+	#cooling-cells = <2>;
+};
+
+&cpu1 {
+	cpu-supply = <&vdd_0v9>;
+	#cooling-cells = <2>;
+};
+
+&cpu2 {
+	cpu-supply = <&vdd_0v9>;
+	#cooling-cells = <2>;
+};
+
+/*
+ * Temperature limits, from coolest to hottest (die temperature, TSADC):
+ *
+ *    80 C  soc-alert, passive: the step-wise governor takes the CPU down
+ *          one frequency at a time while it stays above (5 C hysteresis).
+ *    85 C  Rockchip's system monitor caps the CPU at 1.008 GHz
+ *          (rockchip,temp-freq-table in rk3506.dtsi; kept).
+ *   100 C  the same monitor caps it at 600 MHz (kept).
+ *   115 C  soc-crit, critical: the kernel powers the board off (kept).
+ *   120 C  the TSADC resets the chip in hardware (rockchip,hw-tshut-temp; kept).
+ *
+ * The SoC dtsi has only the critical trip, so without soc-alert nothing
+ * would slow the CPU before 85 C. `catalyst-cpu qualify` stops a step at
+ * 75 C, below all of these, so a qualification never runs throttled.
+ */
+&soc_thermal {
+	trips {
+		soc_alert: soc-alert {
+			temperature = <80000>;
+			hysteresis = <5000>;
+			type = "passive";
+		};
+	};
+
+	cooling-maps {
+		map0 {
+			trip = <&soc_alert>;
+			cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>;
+		};
 	};
 };
 

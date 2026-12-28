@@ -1,0 +1,223 @@
+#!/sbin/openrc-run
+# The A7s' clock, governor and core plan, before the robot's services start
+# (docs/arc-performance.md).
+#
+# The clock. The kernel boots capped at 1.2 GHz: the faster operating points
+# (1.296, 1.416, 1.512 GHz) are boost frequencies and boost is off. This
+# raises the cap only to what /data/catalyst/cpu.conf says this chip passed
+# (`catalyst-cpu qualify`), the same choice `catalyst-cpu apply` makes:
+#   - no qualification, one made on another chip (SERIAL), or a
+#     qualification the board died during (/data/catalyst/cpu.qualify.run
+#     still there): stay at 1.2 GHz;
+#   - MAX=auto (the default): the qualified maximum;
+#   - MAX=<kHz>: that, no higher than the qualified maximum unless
+#     UNQUALIFIED=yes.
+# The governor is GOVERNOR from cpu.conf, performance by default: a robot
+# wants its clock now, and with a fixed core voltage a lower clock saves
+# little.
+#
+# The core plan (/etc/catalyst/cpus.conf): every device interrupt on core 0;
+# ghostd pins itself to core 1, SCHED_FIFO; jobs go to core 2.
+#
+# It never fails the boot: what it cannot set, it says and leaves.
+
+description="The CPU's clock, governor and core plan"
+
+R=${CATALYST_PERF_ROOT:-}
+CONF=${CATALYST_CPU_CONF:-/data/catalyst/cpu.conf}
+MARKER=${CATALYST_CPU_MARKER:-/data/catalyst/cpu.qualify.run}
+CPUS_LIB=${CATALYST_CPUS_LIB:-/usr/lib/catalyst/cpus.sh}
+POLICY=$R/sys/devices/system/cpu/cpu0/cpufreq
+BOOST=$R/sys/devices/system/cpu/cpufreq/boost
+BOOT_CAP=1200000
+
+depend() {
+	need catalyst-early
+	after catalyst-late
+	before catalyst-can catalyst-ghostd catalyst-telemetryd catalyst-arc-run
+}
+
+# KEY's value in cpu.conf, if it holds only digits, letters and , : . - _
+conf_get() {
+	[ -r "$CONF" ] || return 0
+	_v=$(sed -n "s/^[[:space:]]*$1=//p" "$CONF" | tail -n 1 | sed 's/[[:space:]]*$//')
+	case "$_v" in
+	*[!A-Za-z0-9,:._-]*)
+		ewarn "CPU: $CONF: $1 has characters it may not: ignored"
+		return 0
+		;;
+	esac
+	printf '%s\n' "$_v"
+}
+
+is_num() {
+	case "$1" in '' | *[!0-9]*) return 1 ;; esac
+	return 0
+}
+
+board_serial() {
+	sed -n 's/^Serial[[:space:]]*:[[:space:]]*//p' "$R/proc/cpuinfo" 2>/dev/null | head -n 1
+}
+
+# Every frequency cpufreq offers, boost ones included.
+offered_all() {
+	cat "$POLICY/scaling_available_frequencies" "$POLICY/scaling_boost_frequencies" 2>/dev/null
+}
+
+offered() {
+	for _f in $(offered_all); do
+		[ "$_f" = "$1" ] && return 0
+	done
+	return 1
+}
+
+# The highest of a list of numbers at most $1 (empty: no limit).
+highest() {
+	_lim=$1
+	shift
+	_h=0
+	for _f in "$@"; do
+		is_num "$_f" || continue
+		[ -n "$_lim" ] && [ "$_f" -gt "$_lim" ] && continue
+		[ "$_f" -gt "$_h" ] && _h=$_f
+	done
+	echo "$_h"
+}
+
+# Sets max and why.
+decide_max() {
+	# shellcheck disable=SC2046
+	cap=$(highest "$BOOT_CAP" $(offered_all))
+	[ "$cap" -gt 0 ] || cap=$BOOT_CAP
+	q=$(conf_get QUALIFIED_KHZ)
+	is_num "$q" || q=0
+	serial=$(conf_get SERIAL)
+	if [ "$q" -gt 0 ] && [ -n "$serial" ]; then
+		bs=$(board_serial)
+		if [ -n "$bs" ] && [ "$bs" != "$serial" ]; then
+			ewarn "CPU: $CONF was qualified on another chip ($serial, this is $bs): not used"
+			q=0
+		fi
+	fi
+	if [ -e "$MARKER" ]; then
+		ewarn "CPU: a qualification stopped without finishing ($MARKER): staying at $((cap / 1000)) MHz until catalyst-cpu qualify runs again"
+		q=0
+	fi
+	m=$(conf_get MAX)
+	if [ -n "$m" ] && [ "$m" != auto ] && ! is_num "$m"; then
+		ewarn "CPU: MAX=$m is not auto or kHz: using auto"
+		m=auto
+	fi
+	if [ -z "$m" ] || [ "$m" = auto ]; then
+		if [ "$q" -gt 0 ]; then
+			max=$q why=qualified
+		else
+			max=$cap why="boot cap: not qualified"
+		fi
+	else
+		if [ "$(conf_get UNQUALIFIED)" = yes ]; then
+			ceiling=
+		elif [ "$q" -gt 0 ]; then
+			ceiling=$q
+		else
+			ceiling=$cap
+		fi
+		if [ -n "$ceiling" ] && [ "$m" -gt "$ceiling" ]; then
+			ewarn "CPU: MAX $((m / 1000)) MHz is above the qualified $((ceiling / 1000)) MHz: using $((ceiling / 1000)) MHz (UNQUALIFIED=yes allows it)"
+			max=$ceiling why="capped"
+		else
+			max=$m why=set
+		fi
+	fi
+	if ! offered "$max"; then
+		ewarn "CPU: $((max / 1000)) MHz is not a frequency this kernel offers: $((cap / 1000)) MHz"
+		max=$cap why="boot cap"
+	fi
+}
+
+wr() {
+	printf '%s\n' "$2" >"$1" 2>/dev/null || ewarn "CPU: could not write $2 to $1"
+}
+
+perf_freq() {
+	if [ ! -d "$POLICY" ]; then
+		ewarn "CPU: no cpufreq (the kernel has no frequency driver for this board): left as it is"
+		return 0
+	fi
+	decide_max
+	g=$(conf_get GOVERNOR)
+	case "$g" in performance | schedutil | ondemand | conservative) ;; *) g=performance ;; esac
+	if ! grep -qw "$g" "$POLICY/scaling_available_governors" 2>/dev/null; then
+		ewarn "CPU: governor $g is not available: performance"
+		g=performance
+	fi
+	# shellcheck disable=SC2046
+	base=$(highest "" $(cat "$POLICY/scaling_available_frequencies" 2>/dev/null))
+	b=0
+	[ "$max" -gt "$base" ] && b=1
+	cur=$(cat "$POLICY/scaling_max_freq" 2>/dev/null)
+	is_num "$cur" || cur=0
+	# cpufreq clamps the maximum to what it offers: boost goes on before the
+	# maximum rises, and off after it falls.
+	if [ "$max" -le "$cur" ]; then
+		wr "$POLICY/scaling_max_freq" "$max"
+		[ -e "$BOOST" ] && wr "$BOOST" "$b"
+	else
+		[ -e "$BOOST" ] && wr "$BOOST" "$b"
+		wr "$POLICY/scaling_max_freq" "$max"
+	fi
+	wr "$POLICY/scaling_governor" "$g"
+	einfo "CPU: $g, up to $((max / 1000)) MHz ($why)"
+}
+
+# A CPU list (0,2 or 1-2) as a hex mask (5).
+cpu_mask() {
+	_m=0
+	for _p in $(echo "$1" | tr ',' ' '); do
+		_a=${_p%-*} _b=${_p#*-}
+		_i=$_a
+		while [ "$_i" -le "$_b" ]; do
+			_m=$((_m | (1 << _i)))
+			_i=$((_i + 1))
+		done
+	done
+	printf '%x\n' "$_m"
+}
+
+# Every device interrupt to the housekeeping cores; per-CPU ones (the
+# timers) refuse, and stay.
+perf_irqs() {
+	hk=0
+	if [ -r "$CPUS_LIB" ]; then
+		. "$CPUS_LIB"
+		[ "$(cpus_get CPU_PLAN on)" = on ] || return 0
+		hk=$(cpus_get HOUSEKEEPING_CPUS 0)
+	fi
+	[ -e "$R/proc/irq/default_smp_affinity" ] && wr "$R/proc/irq/default_smp_affinity" "$(cpu_mask "$hk")"
+	n=0
+	for d in "$R"/proc/irq/[0-9]*; do
+		[ -e "$d/smp_affinity_list" ] || continue
+		printf '%s\n' "$hk" >"$d/smp_affinity_list" 2>/dev/null && n=$((n + 1))
+	done
+	einfo "CPU: $n interrupts on CPU $hk"
+}
+
+# SCHED_FIFO needs real-time time to run in: 0 would stop ghostd outright.
+# The default (950000 of every 1000000 us) is kept: it leaves a runaway
+# real-time task's core 5 % to recover with.
+perf_rt() {
+	f=$R/proc/sys/kernel/sched_rt_runtime_us
+	[ "$(cat "$f" 2>/dev/null)" = 0 ] && wr "$f" 950000
+	return 0
+}
+
+start() {
+	perf_freq
+	perf_irqs
+	perf_rt
+	return 0
+}
+
+stop() {
+	return 0
+}

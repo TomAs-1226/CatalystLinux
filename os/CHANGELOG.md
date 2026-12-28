@@ -23,6 +23,8 @@ The Catalyst Arc as a real sensor board: its own IMU, CAN FD found by itself, a 
 - `catalyst-bench` measures the board: NEON, AES, memory and the pose filter.
 - The board's Cortex-M0 runs real-time firmware (RT-Thread): microsecond timestamps, four quadrature encoders on DI1–DI8, and a heartbeat to Linux over rpmsg. A loader checks the firmware before starting the core, so the M0 never runs a bad image. `m0ctl` talks to it; `catalyst-status m0` shows its state. The IMU and CAN stay with Linux for now.
 - The CAN sniffer listens only: per-device rates, bus load (CAN FD frames counted at their real length), devices gone quiet, duplicate ids and the robot's heartbeat, with candump logs. The old motor gateway is gone.
+- The CPU clock is managed, and can go past 1.2 GHz once the board has proved it. The core voltage is fixed by a resistor (0.94 V), so there is no overvolting; instead `catalyst-cpu qualify` runs a checksummed integer, FP, NEON and memory load on all three cores at 1.296, 1.416 and 1.512 GHz and keeps the fastest that passed, one step back. The Arc always boots at 1.2 GHz and the new `catalyst-perf` service raises it only to what that board passed. `catalyst-cpu status` and a new `cpu` line in `catalyst-status` show the clock, the governor (`performance` by default) and any thermal throttling. The CPU now throttles from 80 °C. See `docs/arc-performance.md`.
+- A core plan: core 0 takes every device interrupt, core 1 runs `ghostd` alone at real-time priority (SCHED_FIFO 50), core 2 is for background jobs. Services read it from `/etc/catalyst/cpus.conf` (`CATALYST_JOBS_CPUS` and friends); `/data/catalyst/cpus.conf` overrides it.
 
 ### Catalyst Ghost
 - `ghostd run` without a ghost name serves its pose and a heartbeat to the robot. FrcCatalyst's CatalystGhost uses that pose while the heartbeat is fresh, and carries on with the robot's own pose if the Arc goes quiet.
@@ -33,6 +35,8 @@ The Catalyst Arc as a real sensor board: its own IMU, CAN FD found by itself, a 
 - The kernel's CAN driver never counted bus errors, so the error count always read 0.
 - The dashboard and its server, as first written, did not compile and could not find the IMU.
 - The tools to measure the IMU by hand are on the card (`spidev_test`, `devmem`); see `docs/telemetry/IMU上板测量.md`.
+- 1.7.0 had no CPU frequency scaling at all: the device tree named no CPU supply, so the kernel's Rockchip cpufreq driver gave up. The clock sat at its boot setting and the old "held to 1.2 GHz" lines never took effect.
+- `telemetryd` ran at nice 0, not 10: OpenRC's supervise-daemon ignores `nicelevel`.
 
 ## 1.7.0
 

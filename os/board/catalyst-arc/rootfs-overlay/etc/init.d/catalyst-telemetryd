@@ -22,6 +22,8 @@ output_logger="logger -t telemetryd"
 error_logger="logger -t telemetryd -p user.err"
 
 CONF=${CATALYST_TELEMETRYD_CONF:-/data/catalyst/telemetryd.conf}
+# The core plan (/etc/catalyst/cpus.conf): off the real-time core.
+CPUS_LIB=${CATALYST_CPUS_LIB:-/usr/lib/catalyst/cpus.sh}
 
 depend() {
 	need catalyst-early
@@ -68,6 +70,11 @@ start() {
 	1) einfo "telemetryd is off ($CONF: ENABLED=no)"; return 0 ;;
 	2) return 1 ;;
 	esac
+	# supervise-daemon takes the nice level from SSD_NICELEVEL, not from
+	# $nicelevel (that is start-stop-daemon's): without this it ran at 0.
+	export SSD_NICELEVEL="$nicelevel"
+	# shellcheck disable=SC1090
+	[ -r "$CPUS_LIB" ] && . "$CPUS_LIB" && cpus_wrap background
 	default_start
 }
 

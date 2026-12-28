@@ -38,6 +38,33 @@ temp() {
 	esac
 }
 
+# The A7s' clock (one policy for all three), governor and cap, what
+# `catalyst-cpu qualify` found, and whether the CPU is being held down:
+#   1416 MHz performance, max 1416 MHz, qualified 1416 MHz, not throttled
+# (`catalyst-cpu status` has the rest.)
+cpu() {
+	p=/sys/devices/system/cpu/cpu0/cpufreq
+	if [ ! -d "$R$p" ]; then
+		[ -e "$R/sys/devices/system/cpu/cpu0" ] && echo "no cpufreq" || echo none
+		return
+	fi
+	cur=$(first $p/scaling_cur_freq)
+	max=$(first $p/scaling_max_freq)
+	q=$(sed -n 's/^QUALIFIED_KHZ=//p' "$R/data/catalyst/cpu.conf" 2>/dev/null | tail -n 1)
+	case "$q" in
+	'' | *[!0-9]* | 0) q="not qualified" ;;
+	*) q="qualified $((q / 1000)) MHz" ;;
+	esac
+	thr="not throttled"
+	for d in "$R"/sys/class/thermal/cooling_device*; do
+		case "$(cat "$d/type" 2>/dev/null)" in cpufreq*) ;; *) continue ;; esac
+		st=$(cat "$d/cur_state" 2>/dev/null)
+		case "$st" in '' | 0 | *[!0-9]*) ;; *) thr="throttled (cooling state $st)" ;; esac
+	done
+	mhz() { case "$1" in '' | *[!0-9]*) echo "?" ;; *) echo "$(($1 / 1000))" ;; esac; }
+	echo "$(mhz "$cur") MHz $(first $p/scaling_governor), max $(mhz "$max") MHz, $q, $thr"
+}
+
 memory() {
 	awk '/^MemTotal:/ { t = $2 } /^MemAvailable:/ { a = $2 }
 		END { if (t) printf "%d MB free of %d MB\n", a / 1024, t / 1024; else print "none" }' \
@@ -135,13 +162,14 @@ ssh_state() {
 	fi
 }
 
-all="version uptime load temp memory data eth0 usb0 can can-mode imu m0 ssh"
+all="version uptime load temp cpu memory data eth0 usb0 can can-mode imu m0 ssh"
 value() {
 	case "$1" in
 	version) v=$(version); echo "${v:-none}" ;;
 	uptime) uptime_s ;;
 	load) load ;;
 	temp) temp ;;
+	cpu) cpu ;;
 	memory) memory ;;
 	data) data ;;
 	eth0 | usb0) iface "$1" ;;

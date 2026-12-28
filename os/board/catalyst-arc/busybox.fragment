@@ -19,3 +19,8 @@ CONFIG_UDHCPD=y
 # devmem, to read a controller's registers by hand while bringing up the board
 # (docs/telemetry/IMU上板测量.md).
 CONFIG_DEVMEM=y
+# taskset: the core plan pins services to their CPUs (/etc/catalyst/cpus.conf,
+# catalyst-perf); -c takes a list. chrt (SCHED_FIFO for ghostd) is on already.
+CONFIG_TASKSET=y
+CONFIG_FEATURE_TASKSET_FANCY=y
+CONFIG_FEATURE_TASKSET_CPULIST=y

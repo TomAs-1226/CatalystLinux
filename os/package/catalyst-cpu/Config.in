@@ -1,0 +1,12 @@
+config BR2_PACKAGE_CATALYST_CPU
+	bool "catalyst-cpu"
+	depends on BR2_PACKAGE_HOST_RUSTC_TARGET_ARCH_SUPPORTS
+	select BR2_PACKAGE_HOST_RUSTC
+	help
+	  catalyst-cpu (userland/crates/arc-cpu): the Catalyst Arc's CPU
+	  clock. `catalyst-cpu qualify` steps the three Cortex-A7s through
+	  the boost frequencies under a checksummed integer, FP, NEON and
+	  memory load and keeps the fastest that passed less one step in
+	  /data/catalyst/cpu.conf; `status`, `set` and `auto` show and
+	  change it. The catalyst-perf boot service applies it. See
+	  docs/arc-performance.md.

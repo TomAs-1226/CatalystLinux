@@ -1,0 +1,16 @@
+[package]
+name = "arc-cpu"
+description = "catalyst-cpu: the Catalyst Arc's CPU frequency, its qualification by stress test, and the boot cap (docs/arc-performance.md)."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# No dependencies: sysfs is plain files, the load is plain Rust (and NEON by
+# inline assembly on the Arc), and pinning a worker to a core is one libc call.
+
+[lib]
+name = "arc_cpu"
+
+[[bin]]
+name = "catalyst-cpu"
+path = "src/main.rs"

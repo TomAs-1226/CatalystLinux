@@ -16,8 +16,15 @@
 #     values that would reach OpenRC's eval refused.
 #  7. catalyst-can: what it runs for auto (the default), off, fixed rates and
 #     a config it cannot read.
+#  8. catalyst-perf: the boot cap without a qualification, the qualified
+#     maximum with boost, another chip's or an unfinished qualification
+#     ignored, MAX held to the qualification, the governor, interrupts on
+#     core 0, and a board without cpufreq.
+#  9. The core plan (cpus.sh): ghostd on core 1 at SCHED_FIFO, telemetryd off
+#     it, bad values ignored, and nothing pinned without taskset.
 # (arc-run, the .arc runtime, is userland/crates/arc-runtime: `cargo test`;
-# the CAN prober's decisions are userland/crates/arc-can's `cargo test`.)
+# the CAN prober's decisions are userland/crates/arc-can's `cargo test`;
+# catalyst-cpu's are userland/crates/arc-cpu's.)
 set -eu
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
@@ -34,12 +41,13 @@ for f in "$OV"/etc/init.d/* "$OV"/usr/sbin/* "$OV"/usr/bin/* \
 	head -n 1 "$f" | grep -q '^#!.*sh' || continue
 	if sh -n "$f" 2>"$T/err"; then :; else bad "sh -n $f"; cat "$T/err"; fi
 done
+sh -n "$OV/usr/lib/catalyst/cpus.sh" || bad "sh -n cpus.sh"
 ok "every script parses"
 if command -v shellcheck >/dev/null 2>&1; then
 	# openrc-run scripts are sh with a few names defined by OpenRC.
 	if shellcheck -s sh -S error "$OV"/etc/init.d/catalyst-can "$OV"/usr/sbin/catalyst-can-set \
 		"$OV"/usr/bin/catalyst-status "$OV"/etc/init.d/catalyst-ghostd "$OV"/etc/init.d/catalyst-arc-run \
-		"$OV"/etc/init.d/catalyst-telemetryd; then
+		"$OV"/etc/init.d/catalyst-telemetryd "$OV"/etc/init.d/catalyst-perf "$OV"/usr/lib/catalyst/cpus.sh; then
 		ok "shellcheck (errors) on the Arc scripts"
 	else
 		bad "shellcheck"
@@ -51,7 +59,8 @@ R="$T/root"
 mkdir -p "$R/etc/catalyst" "$R/proc" "$R/sys/class/thermal/thermal_zone0" \
 	"$R/sys/class/net/eth0" "$R/sys/class/net/can0" "$R/sys/bus/platform/devices/fff84000.mcu" "$R/ip" \
 	"$R/sys/bus/iio/devices/iio:device0" "$R/sys/bus/iio/devices/iio:device1" \
-	"$R/sys/bus/iio/devices/iio:device2" "$R/dev" "$R/run/catalyst"
+	"$R/sys/bus/iio/devices/iio:device2" "$R/dev" "$R/run/catalyst" \
+	"$R/sys/devices/system/cpu/cpu0/cpufreq" "$R/sys/class/thermal/cooling_device0" "$R/data/catalyst"
 printf 'version=1.8.0-arc\nbuild=1\n' >"$R/etc/catalyst/version"
 echo "1234.56 2000.00" >"$R/proc/uptime"
 echo "0.15 0.10 0.05 1/80 321" >"$R/proc/loadavg"
@@ -75,6 +84,12 @@ echo lsm6ds3tr-c_gyro >"$R/sys/bus/iio/devices/iio:device1/name"
 echo ff4e8000.adc >"$R/sys/bus/iio/devices/iio:device2/name"
 echo linked >"$R/sys/bus/platform/devices/fff84000.mcu/state"
 touch "$R/dev/rpmsg_ctrl0"
+echo 1416000 >"$R/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq"
+echo 1416000 >"$R/sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq"
+echo performance >"$R/sys/devices/system/cpu/cpu0/cpufreq/scaling_governor"
+echo cpufreq-cpu0 >"$R/sys/class/thermal/cooling_device0/type"
+echo 0 >"$R/sys/class/thermal/cooling_device0/cur_state"
+printf 'SERIAL=ab12\nQUALIFIED_KHZ=1416000\nMAX=auto\n' >"$R/data/catalyst/cpu.conf"
 printf 'phase=fixed\nmode=classic\nbitrate=1000000\nlisten_only=no\nsince=5\n' >"$R/run/catalyst/can"
 
 cat >"$T/want" <<'EOF'
@@ -82,6 +97,7 @@ version: 1.8.0-arc
 uptime: 1234s
 load: 0.15 0.10 0.05
 temp: 48.2 C
+cpu: 1416 MHz performance, max 1416 MHz, qualified 1416 MHz, not throttled
 memory: 80 MB free of 121 MB
 data: 120 MB free of 3500 MB
 eth0: up 10.58.5.78/8
@@ -104,6 +120,15 @@ if CATALYST_STATUS_ROOT="$R" sh "$OV/usr/bin/catalyst-status" nonsense >/dev/nul
 else
 	ok "catalyst-status refuses an unknown name"
 fi
+# The CPU held down by the thermal zone, and a board never qualified.
+echo 3 >"$R/sys/class/thermal/cooling_device0/cur_state"
+echo 1008000 >"$R/sys/devices/system/cpu/cpu0/cpufreq/scaling_cur_freq"
+mv "$R/data/catalyst/cpu.conf" "$T/cpu.conf.saved"
+got=$(CATALYST_STATUS_ROOT="$R" sh "$OV/usr/bin/catalyst-status" cpu)
+want="1008 MHz performance, max 1416 MHz, not qualified, throttled (cooling state 3)"
+if [ "$got" = "$want" ]; then ok "catalyst-status cpu throttled"; else bad "catalyst-status cpu throttled: $got"; fi
+mv "$T/cpu.conf.saved" "$R/data/catalyst/cpu.conf"
+echo 0 >"$R/sys/class/thermal/cooling_device0/cur_state"
 # auto, still listening: an FD link in listen-only, and what the prober says.
 printf '%s\n' \
 	'3: can0: <NOARP,UP,LOWER_UP,ECHO> mtu 72 qdisc pfifo_fast state UP mode DEFAULT group default qlen 256' \
@@ -130,6 +155,7 @@ done
 mkdir -p "$T/empty"
 if CATALYST_STATUS_ROOT="$T/empty" sh "$OV/usr/bin/catalyst-status" >"$T/got" 2>"$T/err" &&
 	grep -qx 'can: none' "$T/got" && grep -qx 'can-mode: none' "$T/got" && grep -qx 'imu: none' "$T/got" &&
+	grep -qx 'cpu: none' "$T/got" &&
 	[ ! -s "$T/err" ]; then
 	ok "catalyst-status on a bare board"
 else
@@ -290,6 +316,152 @@ if echo "$out" | grep -q 'listen-only on' && ! echo "$out" | grep -q '^daemon'; 
 else
 	bad "catalyst-can: without the prober"; echo "$out"
 fi
+
+# --- 8. catalyst-perf: the CPU's clock at boot ---
+P="$T/perf"
+POL="$P/sys/devices/system/cpu/cpu0/cpufreq"
+perf_board() {
+	rm -rf "$P"
+	mkdir -p "$POL" "$P/sys/devices/system/cpu/cpufreq" "$P/proc/irq/24" "$P/proc/irq/31" "$P/proc/irq/9" \
+		"$P/proc/sys/kernel" "$P/data"
+	echo "600000 800000 1008000 1200000 " >"$POL/scaling_available_frequencies"
+	echo "1296000 1416000 1512000 " >"$POL/scaling_boost_frequencies"
+	echo "ondemand userspace performance" >"$POL/scaling_available_governors"
+	echo ondemand >"$POL/scaling_governor"
+	echo 1200000 >"$POL/scaling_max_freq"
+	echo 0 >"$P/sys/devices/system/cpu/cpufreq/boost"
+	printf 'processor\t: 0\nSerial\t\t: ab12cd34\n' >"$P/proc/cpuinfo"
+	echo 7 >"$P/proc/irq/default_smp_affinity"
+	for i in 24 31; do echo 0-2 >"$P/proc/irq/$i/smp_affinity_list"; done
+	echo 950000 >"$P/proc/sys/kernel/sched_rt_runtime_us"
+}
+# perf CONF: runs catalyst-perf's start with OpenRC's helpers stood in for.
+perf() {
+	CATALYST_PERF_ROOT="$P" CATALYST_CPU_CONF="$1" CATALYST_CPU_MARKER="$P/data/run" \
+		CATALYST_CPUS_LIB="$OV/usr/lib/catalyst/cpus.sh" CATALYST_CPUS_CONF="$OV/etc/catalyst/cpus.conf" \
+		CATALYST_CPUS_LOCAL="$P/none" sh -c '
+		einfo() { echo "info: $*"; }; ewarn() { echo "warn: $*"; }
+		. "$0"; start' "$OV/etc/init.d/catalyst-perf"
+}
+# perf_is MAX BOOST GOVERNOR: what cpufreq was left at.
+perf_is() {
+	[ "$(cat "$POL/scaling_max_freq")" = "$1" ] && [ "$(cat "$P/sys/devices/system/cpu/cpufreq/boost")" = "$2" ] &&
+		[ "$(cat "$POL/scaling_governor")" = "$3" ]
+}
+perf_board
+out=$(perf "$P/data/none.conf")
+if perf_is 1200000 0 performance && echo "$out" | grep -qx 'info: CPU: performance, up to 1200 MHz (boot cap: not qualified)'; then
+	ok "catalyst-perf: not qualified, the boot cap"
+else
+	bad "catalyst-perf: not qualified"; echo "$out"
+fi
+if [ "$(cat "$P/proc/irq/24/smp_affinity_list")|$(cat "$P/proc/irq/31/smp_affinity_list")|$(cat "$P/proc/irq/default_smp_affinity")" = "0|0|1" ] &&
+	echo "$out" | grep -qx 'info: CPU: 2 interrupts on CPU 0'; then
+	ok "catalyst-perf: interrupts on core 0"
+else
+	bad "catalyst-perf: interrupts"; echo "$out"
+fi
+printf 'SERIAL=ab12cd34\nQUALIFIED_KHZ=1416000\nMAX=auto\nGOVERNOR=performance\n' >"$P/data/q.conf"
+out=$(perf "$P/data/q.conf")
+if perf_is 1416000 1 performance && ! echo "$out" | grep -q '^warn'; then
+	ok "catalyst-perf: the qualified maximum, boost on"
+else
+	bad "catalyst-perf: qualified"; echo "$out"
+fi
+# Back down: the maximum first, then boost off.
+out=$(perf "$P/data/none.conf")
+if perf_is 1200000 0 performance; then ok "catalyst-perf: back to the boot cap"; else bad "catalyst-perf: back down"; echo "$out"; fi
+sed 's/^SERIAL=.*/SERIAL=ffff0000/' "$P/data/q.conf" >"$P/data/other.conf"
+out=$(perf "$P/data/other.conf")
+if perf_is 1200000 0 performance && echo "$out" | grep -q '^warn: .*another chip'; then
+	ok "catalyst-perf: another chip's qualification is not used"
+else
+	bad "catalyst-perf: another chip"; echo "$out"
+fi
+echo STEP_KHZ=1512000 >"$P/data/run"
+out=$(perf "$P/data/q.conf")
+rm -f "$P/data/run"
+if perf_is 1200000 0 performance && echo "$out" | grep -q '^warn: .*without finishing'; then
+	ok "catalyst-perf: an unfinished qualification keeps the boot cap"
+else
+	bad "catalyst-perf: unfinished"; echo "$out"
+fi
+printf 'SERIAL=ab12cd34\nQUALIFIED_KHZ=1416000\nMAX=1512000\n' >"$P/data/over.conf"
+out=$(perf "$P/data/over.conf")
+if perf_is 1416000 1 performance && echo "$out" | grep -q '^warn: .*UNQUALIFIED'; then
+	ok "catalyst-perf: MAX above the qualification is capped"
+else
+	bad "catalyst-perf: MAX capped"; echo "$out"
+fi
+echo UNQUALIFIED=yes >>"$P/data/over.conf"
+out=$(perf "$P/data/over.conf")
+if perf_is 1512000 1 performance; then ok "catalyst-perf: UNQUALIFIED=yes allows it"; else bad "catalyst-perf: UNQUALIFIED"; echo "$out"; fi
+printf 'SERIAL=ab12cd34\nQUALIFIED_KHZ=1416000\nMAX=1008000\nGOVERNOR=ondemand\n' >"$P/data/low.conf"
+out=$(perf "$P/data/low.conf")
+if perf_is 1008000 0 ondemand; then ok "catalyst-perf: a lower MAX and ondemand"; else bad "catalyst-perf: lower MAX"; echo "$out"; fi
+printf 'QUALIFIED_KHZ=1416000\nMAX=1350000\nGOVERNOR=schedutil\n' >"$P/data/odd.conf"
+out=$(perf "$P/data/odd.conf")
+if perf_is 1200000 0 performance && echo "$out" | grep -q '^warn: CPU: governor schedutil is not available' &&
+	echo "$out" | grep -q '^warn: CPU: 1350 MHz is not a frequency'; then
+	ok "catalyst-perf: an unknown frequency and governor fall back"
+else
+	bad "catalyst-perf: fallbacks"; echo "$out"
+fi
+printf 'QUALIFIED_KHZ=1416000\nMAX=$(touch %s)\nGOVERNOR=`id`\n' "$T/pwned" >"$P/data/evil.conf"
+out=$(perf "$P/data/evil.conf")
+if [ ! -e "$T/pwned" ] && perf_is 1416000 1 performance && echo "$out" | grep -q 'characters it may not'; then
+	ok "catalyst-perf: nothing in cpu.conf runs"
+else
+	bad "catalyst-perf: cpu.conf injection"; echo "$out"
+fi
+echo 0 >"$P/proc/sys/kernel/sched_rt_runtime_us"
+perf "$P/data/none.conf" >/dev/null
+if [ "$(cat "$P/proc/sys/kernel/sched_rt_runtime_us")" = 950000 ]; then ok "catalyst-perf: real-time time restored"; else bad "catalyst-perf: sched_rt_runtime_us"; fi
+rm -rf "$POL"
+out=$(perf "$P/data/q.conf")
+rc=$?
+if [ $rc -eq 0 ] && echo "$out" | grep -q '^warn: CPU: no cpufreq'; then ok "catalyst-perf: no cpufreq, no failure"; else bad "catalyst-perf: no cpufreq"; echo "$out"; fi
+
+# --- 9. the core plan: ghostd on core 1 at SCHED_FIFO, telemetryd off it ---
+printf '#!/bin/sh\n' >"$T/taskset"
+printf '#!/bin/sh\n' >"$T/chrt"
+chmod +x "$T/taskset" "$T/chrt"
+# plan CMD...: CMD with the core plan's files and stand-ins for taskset and
+# chrt ($LOCAL, $TASKSET and $CHRT change them).
+plan() (
+	export CATALYST_CPUS_LIB="$OV/usr/lib/catalyst/cpus.sh" CATALYST_CPUS_CONF="$OV/etc/catalyst/cpus.conf" \
+		CATALYST_CPUS_LOCAL="${LOCAL:-$T/none}" CATALYST_TASKSET="${TASKSET:-$T/taskset}" CATALYST_CHRT="${CHRT:-$T/chrt}"
+	"$@"
+)
+want="run: $T/taskset -c 1 $T/chrt -f 50 /usr/bin/ghostd run --rio 10.58.5.2 --base Ghost/Rebuilt --flow /dev/spidev1.1 --flow-cpm 4000 --flow-rotate 0 --flow-mirror no --flow-offset 0.0,0.0 --flow-sign +1 --imu x,y,z --imu-hz 208"
+if [ "$(plan ghost "$T/on.conf")" = "$want" ]; then ok "core plan: ghostd on core 1, SCHED_FIFO 50"; else bad "core plan: ghostd"; plan ghost "$T/on.conf"; fi
+want="run: $T/taskset -c 0,2 /usr/bin/env TELEMETRYD_BIND=0.0.0.0 TELEMETRYD_PORT=5805 TELEMETRYD_CAN=can0 TELEMETRYD_IMU=auto TELEMETRYD_BENCH=0 TELEMETRYD_MAX_CLIENTS=4 /usr/bin/telemetryd"
+if [ "$(plan tele "$T/none.conf")" = "$want" ]; then ok "core plan: telemetryd on cores 0 and 2"; else bad "core plan: telemetryd"; plan tele "$T/none.conf"; fi
+printf 'CATALYST_RT_CPUS=2\nCATALYST_RT_PRIO=70\n' >"$T/cpus-local"
+got=$(LOCAL="$T/cpus-local"; plan ghost "$T/on.conf" | cut -d' ' -f1-8)
+if [ "$got" = "run: $T/taskset -c 2 $T/chrt -f 70 /usr/bin/ghostd" ]; then
+	ok "core plan: /data/catalyst/cpus.conf overrides"
+else
+	bad "core plan: local override: $got"
+fi
+printf 'CATALYST_RT_CPUS="1;reboot"\nCATALYST_RT_PRIO=500\nCATALYST_JOBS_CPUS=1-\n' >"$T/cpus-bad"
+got=$(LOCAL="$T/cpus-bad"; plan ghost "$T/on.conf" | cut -d' ' -f1-8)
+jobs=$(LOCAL="$T/cpus-bad"; plan sh -c '. "$CATALYST_CPUS_LIB"; cpus_get JOBS_CPUS 2')
+if [ "$got" = "run: $T/taskset -c 1 $T/chrt -f 50 /usr/bin/ghostd" ] && [ "$jobs" = 2 ]; then
+	ok "core plan: bad values are ignored"
+else
+	bad "core plan: bad values ($got | $jobs)"
+fi
+if [ "$(plan sh -c '. "$CATALYST_CPUS_LIB"; cpus_get JOBS_CPUS 9')" = 2 ]; then ok "core plan: jobs on core 2"; else bad "core plan: jobs"; fi
+printf 'CATALYST_CPU_PLAN=off\n' >"$T/cpus-off"
+got=$(LOCAL="$T/cpus-off"; plan ghost "$T/on.conf" | cut -d' ' -f1-5)
+if [ "$got" = "run: $T/chrt -f 50 /usr/bin/ghostd" ]; then
+	ok "core plan: off pins nothing, ghostd still SCHED_FIFO"
+else
+	bad "core plan: off: $got"
+fi
+got=$(TASKSET="$T/missing"; CHRT="$T/missing"; plan ghost "$T/on.conf" | cut -d' ' -f1-3)
+if [ "$got" = "run: /usr/bin/ghostd run" ]; then ok "core plan: without taskset and chrt, unpinned"; else bad "core plan: no taskset: $got"; fi
 
 echo
 if [ "$fail" -eq 0 ]; then echo "test-arc: all passed"; else echo "test-arc: $fail failed"; exit 1; fi
