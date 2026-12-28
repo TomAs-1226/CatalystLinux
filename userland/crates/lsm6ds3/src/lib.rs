@@ -15,6 +15,9 @@
 //! - [`Mount`] rotates the chip's axes into the robot frame (x forward,
 //!   y left, z up), and [`Reading::to_sample`] / the stream produce
 //!   [`imu_fusion::Sample`], which `sensor_merge::Obs::Imu` takes as is.
+//! - [`latest`]: the streaming program's latest sample in a small file
+//!   (`/run/catalyst/imu-latest`), for programs that cannot read the IMU
+//!   while the buffer is taken.
 //! - [`whoami::check`] says whether the chip passed WHO_AM_I (the driver
 //!   binds only on 0x6A) and, if not, how far the chain got;
 //!   [`spidev`] reads the register raw for diagnosis — never while the
@@ -27,6 +30,7 @@ mod error;
 pub mod buffer;
 pub mod iio;
 pub mod imu;
+pub mod latest;
 pub mod mount;
 pub mod scale;
 pub mod spidev;

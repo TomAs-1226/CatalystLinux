@@ -33,7 +33,9 @@
 //! The IMU (an LSM6DS3TR-C) is set to 416 Hz and read from its hardware FIFO
 //! when this program can have the IIO buffer, one-shot through sysfs when
 //! another program (ghostd with `--imu`) has it; see `imu.rs`. Every sample
-//! is fused; the pose, velocity and health go out at 10 Hz.
+//! is fused; the pose, velocity and health go out at 10 Hz. While it streams,
+//! the mean of its samples is also written to `/run/catalyst/imu-latest` at
+//! 10 Hz (`lsm6ds3::latest`), because nobody else can read the IMU then.
 
 mod imu;
 
@@ -48,6 +50,8 @@ use sensor_merge::{MergeParams, Obs, PoseFuser};
 
 /// How often the main loop runs, and so how often the IMU is published.
 const IMU_EVERY: Duration = Duration::from_millis(10);
+/// How often to share the streamed IMU at /run/catalyst/imu-latest.
+const SHARE_EVERY: Duration = Duration::from_millis(100);
 /// How often to publish the fused pose, velocity and health.
 const POSE_EVERY: Duration = Duration::from_millis(100);
 /// How often to try the server again after it went away.
@@ -203,6 +207,14 @@ fn main() {
     let mut fused_any = false;
     let mut last_pose = Instant::now();
     let mut mean = imu::Mean::default();
+    // While this program holds the IMU's buffer nobody else can read the IMU,
+    // so it shares the mean of its streamed samples at 10 Hz (telemetryd reads it).
+    let mut shared = imu::Mean::default();
+    let mut share = imu::Share::new(
+        Path::new("/").join(lsm6ds3::latest::LATEST_PATH),
+        PathBuf::from("/proc"),
+    );
+    let mut last_share = Instant::now();
     // The IMU thread: finds the IMU, sets 416 Hz, streams or reads one-shot,
     // and says on stderr what it is doing. Room for ~5 s of samples; a stalled
     // main loop drops the newest rather than block the reader.
@@ -289,6 +301,15 @@ fn main() {
             fuser.update(t.dt, Obs::Imu(t.sample));
             fused_any = true;
             mean.add(&t.sample);
+            if t.streamed {
+                shared.add(&t.sample);
+            }
+        }
+        if now.duration_since(last_share) >= SHARE_EVERY {
+            last_share = now;
+            if let Some((v, _)) = shared.take() {
+                share.write(v);
+            }
         }
         if let (Some((v, _)), Some(p)) = (mean.take(), nt.as_mut()) {
             let names = ["AccelX", "AccelY", "AccelZ", "GyroX", "GyroY", "GyroZ"];

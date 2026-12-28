@@ -340,8 +340,10 @@ fn open_flow(path: &str, cal: FlowCalibration) -> Result<Flow, String> {
 
 /// The Arc's own IMU, when `--imu <mount>` is given: a thread streams the
 /// hardware FIFO and hands robot-frame samples over a channel. If the stream
-/// fails (another program holds the IMU, a driver problem), ghostd says so and
-/// carries on without it rather than stopping the pose.
+/// will not open (another program holds the IMU's buffer, the driver is not
+/// there yet), ghostd runs without it meanwhile and the thread tries again
+/// every second for 20 s, then every 10 s, saying so once. If a running
+/// stream fails, ghostd says so and carries on without it.
 fn imu_from(o: &Opts) -> Result<Option<std::sync::mpsc::Receiver<imu_fusion::Sample>>, String> {
     let Some(mount) = o.get("imu") else { return Ok(None) };
     let mount = lsm6ds3::Mount::parse(mount).map_err(|e| format!("--imu {mount:?}: {e}"))?;
@@ -360,31 +362,55 @@ fn imu_from(o: &Opts) -> Result<Option<std::sync::mpsc::Receiver<imu_fusion::Sam
 #[cfg(target_os = "linux")]
 fn open_imu(mount: lsm6ds3::Mount, hz: f64) -> Result<std::sync::mpsc::Receiver<imu_fusion::Sample>, String> {
     use std::path::Path;
-    let mut imu = lsm6ds3::Lsm6ds3::find(Path::new("/sys")).map_err(|e| format!("--imu: {e}"))?;
-    imu.mount = mount;
-    // Each device separately; a rate that will not set (the buffer busy,
-    // say) leaves that device at its old rate and is only reported.
-    let rate = imu.set_odr(hz);
-    let mut stream = lsm6ds3::Stream::open(&imu, Path::new("/dev")).map_err(|e| format!("--imu: {e}"))?;
-    let (tx, rx) = std::sync::mpsc::sync_channel(1024);
-    if rate.ok() {
-        eprintln!("ghostd: Arc IMU streaming, {}", rate.describe());
-    } else {
-        eprintln!("ghostd: Arc IMU streaming, --imu-hz {hz}: {}", rate.describe());
+
+    /// Find the IMU, set its rate, and start the stream.
+    fn start(mount: lsm6ds3::Mount, hz: f64) -> Result<lsm6ds3::Stream, String> {
+        let mut imu = lsm6ds3::Lsm6ds3::find(Path::new("/sys")).map_err(|e| format!("--imu: {e}"))?;
+        imu.mount = mount;
+        // Each device separately; a rate that will not set (the buffer busy,
+        // say) leaves that device at its old rate and is only reported.
+        let rate = imu.set_odr(hz);
+        let stream = lsm6ds3::Stream::open(&imu, Path::new("/dev")).map_err(|e| format!("--imu: {e}"))?;
+        if rate.ok() {
+            eprintln!("ghostd: Arc IMU streaming, {}", rate.describe());
+        } else {
+            eprintln!("ghostd: Arc IMU streaming, --imu-hz {hz}: {}", rate.describe());
+        }
+        Ok(stream)
     }
-    std::thread::spawn(move || loop {
-        match stream.read(Duration::from_millis(100)) {
-            Ok(batch) => {
-                for t in batch {
-                    // A full channel (ghostd stalled) drops samples; a closed one ends the thread.
-                    if let Err(std::sync::mpsc::TrySendError::Disconnected(_)) = tx.try_send(t.sample) {
-                        return;
-                    }
+
+    let (tx, rx) = std::sync::mpsc::sync_channel(1024);
+    std::thread::spawn(move || {
+        let mut first_failure: Option<Instant> = None;
+        let mut stream = loop {
+            match start(mount, hz) {
+                Ok(s) => break s,
+                Err(e) => {
+                    let since = *first_failure.get_or_insert_with(|| {
+                        eprintln!(
+                            "ghostd: {e}; running without the Arc's IMU until it opens \
+                             (trying every 1 s for 20 s, then every 10 s)"
+                        );
+                        Instant::now()
+                    });
+                    std::thread::sleep(catalyst_ghostd::imu_retry_delay(since.elapsed()));
                 }
             }
-            Err(e) => {
-                eprintln!("ghostd: Arc IMU stopped: {e}; carrying on without it");
-                return;
+        };
+        loop {
+            match stream.read(Duration::from_millis(100)) {
+                Ok(batch) => {
+                    for t in batch {
+                        // A full channel (ghostd stalled) drops samples; a closed one ends the thread.
+                        if let Err(std::sync::mpsc::TrySendError::Disconnected(_)) = tx.try_send(t.sample) {
+                            return;
+                        }
+                    }
+                }
+                Err(e) => {
+                    eprintln!("ghostd: Arc IMU stopped: {e}; carrying on without it");
+                    return;
+                }
             }
         }
     });

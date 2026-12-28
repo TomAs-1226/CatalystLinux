@@ -15,6 +15,8 @@ the first section (this introduction) is not shown.
 ### Fixed
 - The IMU read slowly (about 10 Hz on the demo page) because the driver starts it at 12.5 Hz and every sysfs read waits on a sample. `catalyst-demo` and `telemetryd` now set the accelerometer and the gyro to 416 Hz at startup (each on its own; a failure is logged once and is not fatal), and ghostd's `--imu-hz` no longer stops ghostd's IMU when a rate will not set.
 - `catalyst-demo` reads the IMU from the chip's FIFO and publishes `/Catalyst/Demo/IMU/*` at 100 Hz, the mean of the samples since the last update, and fuses every sample. When another program holds the IMU's buffer (ghostd with `--imu`) it reads one-shot instead and tries again every 10 s; it gives the buffer up for 15 s when ghostd starts, and finds the IMU again if it goes away.
+- The status page kept its IMU only while nothing streamed the IMU: while a program holds the IMU's buffer, the driver refuses every other read. `catalyst-demo` now shares the mean of its streamed samples at 10 Hz in `/run/catalyst/imu-latest`, and `telemetryd` uses it when its own read fails and the sample is under a second old.
+- ghostd with `--imu` ran without its IMU for good if the IMU was busy or missing when it started. It now tries again every second for 20 s, then every 10 s, and says so once.
 
 ## 1.8.2
 

@@ -100,18 +100,43 @@ fn base_name(dev: &Path) -> String {
 /// brings it to a few milliseconds. That is fine for a dashboard and is
 /// reported as `imu.rate_hz`; telemetryd never takes the driver's buffer
 /// (only one program can, and ghostd or catalyst-demo stream from it).
+///
+/// While another program has the buffer the driver refuses one-shot reads
+/// (EBUSY). Then, and on any other failed read, the reading comes from the
+/// sample catalyst-demo shares at `/run/catalyst/imu-latest`
+/// (`lsm6ds3::latest`) when it is under a second old, counting each shared
+/// sample once (so `imu.rate_hz` says how often it is updated, ~10 Hz).
 #[derive(Debug)]
 pub struct IioImu {
     accel: Channels,
     gyro: Channels,
     name: String,
     scales_read: Instant,
+    /// The shared sample's file and the `/proc` its time is read against.
+    latest: PathBuf,
+    proc_root: PathBuf,
+    /// The time of the last shared sample handed out.
+    last_shared: Option<f64>,
+    /// Whether the last reading came from the shared file (to say so once).
+    shared: bool,
 }
 
 impl IioImu {
     /// Finds an accelerometer and a gyroscope under
     /// `<root>/sys/bus/iio/devices`, preferring two devices of the same part.
     pub fn discover(root: &Path) -> Option<IioImu> {
+        IioImu::discover_devices(root).map(|imu| imu.sharing_under(root))
+    }
+
+    /// Where to look for the shared sample: `<root>/run/catalyst/imu-latest`,
+    /// timed against `<root>/proc/uptime` (`/` on the board).
+    pub fn sharing_under(mut self, root: &Path) -> IioImu {
+        self.latest = root.join(lsm6ds3::latest::LATEST_PATH);
+        self.proc_root = root.join("proc");
+        self
+    }
+
+    fn discover_devices(root: &Path) -> Option<IioImu> {
         let mut devs: Vec<PathBuf> = fs::read_dir(root.join("sys/bus/iio/devices"))
             .ok()?
             .filter_map(|e| e.ok().map(|e| e.path()))
@@ -139,6 +164,10 @@ impl IioImu {
             gyro: Channels::open(gyro_dev, "anglvel")?,
             name: base_name(accel_dev),
             scales_read: Instant::now(),
+            latest: Path::new("/").join(lsm6ds3::latest::LATEST_PATH),
+            proc_root: PathBuf::from("/proc"),
+            last_shared: None,
+            shared: false,
         })
     }
 
@@ -166,8 +195,9 @@ impl IioImu {
     }
 }
 
-impl ImuReader for IioImu {
-    fn read(&mut self) -> Option<ImuReading> {
+impl IioImu {
+    /// A one-shot read through sysfs.
+    fn read_direct(&mut self) -> Option<ImuReading> {
         if self.scales_read.elapsed() >= Duration::from_secs(1) {
             self.scales_read = Instant::now();
             self.accel.load_scale()?;
@@ -177,6 +207,38 @@ impl ImuReader for IioImu {
         let gyro = self.gyro.read()?;
         let temp_c = iio_temp_c(&self.accel.dev).or_else(|| iio_temp_c(&self.gyro.dev));
         Some(ImuReading { accel, gyro, temp_c, whoami: self.name.clone() })
+    }
+
+    /// The shared sample, if it is fresh and not handed out before.
+    fn read_shared(&mut self) -> Option<ImuReading> {
+        let l = lsm6ds3::latest::Latest::read(&self.latest)?;
+        let now = lsm6ds3::latest::uptime_s(&self.proc_root)?;
+        if !l.fresh(now) || self.last_shared == Some(l.t_s) {
+            return None;
+        }
+        self.last_shared = Some(l.t_s);
+        Some(ImuReading { accel: l.accel, gyro: l.gyro, temp_c: l.temp_c, whoami: self.name.clone() })
+    }
+}
+
+impl ImuReader for IioImu {
+    fn read(&mut self) -> Option<ImuReading> {
+        if let Some(r) = self.read_direct() {
+            if self.shared {
+                eprintln!("telemetryd: reading the IMU directly again");
+                self.shared = false;
+            }
+            return Some(r);
+        }
+        let r = self.read_shared()?;
+        if !self.shared {
+            eprintln!(
+                "telemetryd: the IMU is busy (another program streams it): using the samples shared at {}",
+                self.latest.display()
+            );
+            self.shared = true;
+        }
+        Some(r)
     }
 }
 
@@ -425,6 +487,33 @@ mod tests {
         t.put(&format!("{d}/sampling_frequency_available"), "50 100 500");
         let imu = IioImu::discover(&t.0).unwrap();
         assert_eq!(imu.set_odr(416.0), vec![("mpu6050".to_string(), Ok(500.0))]);
+    }
+
+    #[test]
+    fn a_busy_imu_reads_the_shared_sample_while_it_is_fresh() {
+        let t = Tree::new("shared");
+        lsm6dsx(&t);
+        let mut imu = IioImu::discover(&t.0).unwrap();
+        assert!(imu.read().is_some_and(|r| r.accel[1] < 0.0), "direct while it answers");
+        // The buffer is taken: one-shot reads fail.
+        t.put("sys/bus/iio/devices/iio:device0/in_accel_x_raw", "EBUSY");
+        assert_eq!(imu.read(), None, "nothing shared yet");
+        t.put("proc/uptime", "100.40 1\n");
+        t.put(lsm6ds3::latest::LATEST_PATH, "t=100.000\naccel=0.5 0 9.8\ngyro=0 0 0.25\ntemp=33\n");
+        let r = imu.read().expect("the shared sample");
+        assert_eq!((r.accel, r.gyro, r.temp_c), ([0.5, 0.0, 9.8], [0.0, 0.0, 0.25], Some(33.0)));
+        assert_eq!(r.whoami, "lsm6ds3tr-c");
+        assert_eq!(imu.read(), None, "the same sample is counted once");
+        t.put(lsm6ds3::latest::LATEST_PATH, "t=100.300\naccel=0.6 0 9.8\ngyro=0 0 0\n");
+        assert_eq!(imu.read().unwrap().accel[0], 0.6);
+        // A second later the sharer has stopped: stale, nothing.
+        t.put(lsm6ds3::latest::LATEST_PATH, "t=100.350\naccel=0.7 0 9.8\ngyro=0 0 0\n");
+        t.put("proc/uptime", "101.50 1\n");
+        assert_eq!(imu.read(), None);
+        // The buffer is free again: direct reads win over a fresh shared sample.
+        t.put("proc/uptime", "100.40 1\n");
+        t.put("sys/bus/iio/devices/iio:device0/in_accel_x_raw", "0");
+        assert_eq!(imu.read().unwrap().accel[0], 0.0);
     }
 
     #[test]

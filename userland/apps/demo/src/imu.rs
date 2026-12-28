@@ -38,6 +38,8 @@ const ONESHOT_MIN_PERIOD: Duration = Duration::from_millis(5);
 pub struct Timed {
     pub dt: f64,
     pub sample: Sample,
+    /// From this program's stream (it holds the IIO buffer), not a one-shot read.
+    pub streamed: bool,
 }
 
 /// The step from the previous kernel timestamp to `t_ns`, seconds; the
@@ -78,6 +80,35 @@ impl Mean {
         let out = self.sum.map(|s| s / f64::from(n));
         *self = Mean::default();
         Some((out, n))
+    }
+}
+
+/// Shares the stream with programs that cannot read the IMU while this one
+/// holds its buffer (telemetryd): the mean of the streamed samples, written
+/// to [`lsm6ds3::latest::LATEST_PATH`] about ten times a second.
+pub struct Share {
+    path: PathBuf,
+    proc_root: PathBuf,
+    said: SayOnce,
+}
+
+impl Share {
+    pub fn new(path: PathBuf, proc_root: PathBuf) -> Share {
+        Share { path, proc_root, said: SayOnce::default() }
+    }
+
+    /// Write `v` (`[ax, ay, az, gx, gy, gz]`, as [`Mean::take`] gives it)
+    /// stamped with the time since boot. A failure is said once.
+    pub fn write(&mut self, v: [f64; 6]) {
+        let Some(t_s) = lsm6ds3::latest::uptime_s(&self.proc_root) else {
+            self.said.say(format!("cannot share the IMU: no {}/uptime", self.proc_root.display()));
+            return;
+        };
+        let l = lsm6ds3::latest::Latest { t_s, accel: [v[0], v[1], v[2]], gyro: [v[3], v[4], v[5]], temp_c: None };
+        match l.write(&self.path) {
+            Ok(()) => self.said.say(format!("sharing the IMU stream at {}", self.path.display())),
+            Err(e) => self.said.say(format!("cannot share the IMU at {} ({e})", self.path.display())),
+        }
     }
 }
 
@@ -254,7 +285,7 @@ pub fn run(paths: Paths, tx: SyncSender<Timed>) {
                     for t in batch {
                         let dt = step_s(prev_ns, t.t_ns, nominal);
                         prev_ns = t.t_ns.or(prev_ns);
-                        if !send(Timed { dt, sample: t.sample }) {
+                        if !send(Timed { dt, sample: t.sample, streamed: true }) {
                             return;
                         }
                     }
@@ -281,7 +312,7 @@ pub fn run(paths: Paths, tx: SyncSender<Timed>) {
         match dev.sample() {
             Ok(sample) => {
                 last_oneshot = Some(t0);
-                if !send(Timed { dt, sample }) {
+                if !send(Timed { dt, sample, streamed: false }) {
                     return;
                 }
             }
@@ -389,6 +420,20 @@ mod tests {
         assert!(!g.ghost_seen(t0, None));
         assert!(g.ghost_seen(t0, Some(7)));
         assert!(!g.may_try(t0));
+    }
+
+    #[test]
+    fn the_shared_sample_is_stamped_with_the_time_since_boot() {
+        let t = Tree::new("share");
+        let path = t.0.join("run/catalyst/imu-latest");
+        let mut share = Share::new(path.clone(), t.0.join("proc"));
+        share.write([0.0; 6]);
+        assert!(!path.exists(), "no uptime: nothing written");
+        t.put("proc/uptime", "321.50 1.0\n");
+        share.write([1.0, 2.0, 9.8, 0.1, 0.2, 0.3]);
+        let l = lsm6ds3::latest::Latest::read(&path).unwrap();
+        assert_eq!((l.t_s, l.accel, l.gyro, l.temp_c), (321.5, [1.0, 2.0, 9.8], [0.1, 0.2, 0.3], None));
+        assert!(l.fresh(322.0));
     }
 
     /// A throwaway tree for the pidfile check.
