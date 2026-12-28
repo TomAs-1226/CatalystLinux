@@ -1,0 +1,71 @@
+#!/sbin/openrc-run
+# catalyst-imu: make sure the LSM6DS3TR-C came up, before anything reads it.
+#
+# On 1.8.1 and 1.8.2 the IMU's first WHO_AM_I read returned 0x00 on some
+# boots: SPI1's APB clock gate (PCLK_SPI1, CRU CLKGATE_CON(12) bit 12) was
+# closed while the driver probed. 1.8.3's device tree names PCLK_SPI1 in
+# &spi1's assigned-clocks; this is the fallback that was proven on the board
+# (docs/IMU-root-cause-PCLK_SPI1-gate.md): if the IMU still did not bind,
+# open SPI1's two clock gates and bind the driver again, once.
+#
+# Writes only those two gate bits (the register is hi-word masked: the top
+# half says which bits the write touches). Logs what it did to the system log.
+
+description="IMU check (LSM6DS3TR-C on SPI1)"
+
+GATE_REG=0xff9a0830          # CRU CLKGATE_CON(12)
+GATE_OPEN_SPI1=0x30000000    # mask bits 12 (PCLK_SPI1) and 13 (CLK_SPI1), value 0 = open
+# CATALYST_SYS is for the tests (scripts/test-arc.sh): a made-up /sys.
+SYS="${CATALYST_SYS:-/sys}"
+DEV=spi1.0
+DRV="$SYS/bus/spi/drivers/st_lsm6dsx_spi"
+
+depend() {
+	need catalyst-early
+	after catalyst-late
+	before catalyst-telemetryd catalyst-demo catalyst-ghostd catalyst-arc-run catalyst-arc-jobs catalyst-ledd
+}
+
+imu_present() {
+	grep -qx 'lsm6ds3tr-c_accel' "$SYS"/bus/iio/devices/*/name 2>/dev/null
+}
+
+# Wait up to $1 tenths of a second for the IMU's IIO devices.
+wait_imu() {
+	n=0
+	while [ "$n" -lt "$1" ]; do
+		imu_present && return 0
+		sleep 0.1
+		n=$((n + 1))
+	done
+	imu_present
+}
+
+start() {
+	ebegin "Checking the IMU"
+	if [ ! -e "$SYS/bus/spi/devices/$DEV" ]; then
+		eend 0 "no $DEV in the device tree: nothing to check"
+		return 0
+	fi
+	modprobe -q st_lsm6dsx_spi 2>/dev/null
+	if wait_imu 30; then
+		eend 0
+		return 0
+	fi
+	ewarn "the IMU did not bind: opening SPI1's clock gates and binding it again"
+	logger -t catalyst-imu "IMU missing after probe; opening SPI1 clock gates and rebinding $DEV"
+	devmem "$GATE_REG" 32 "$GATE_OPEN_SPI1"
+	if [ -e "$SYS/bus/spi/devices/$DEV/driver" ]; then
+		echo "$DEV" >"$SYS/bus/spi/devices/$DEV/driver/unbind" 2>/dev/null
+	fi
+	echo "$DEV" >"$DRV/bind" 2>/dev/null
+	if wait_imu 20; then
+		logger -t catalyst-imu "IMU bound after opening the gates"
+		eend 0
+	else
+		logger -t catalyst-imu -p user.err "IMU still missing; see dmesg | grep -i lsm6"
+		eend 1 "the IMU is still missing (dmesg | grep -i lsm6)"
+	fi
+	# Never stop the boot over the IMU.
+	return 0
+}

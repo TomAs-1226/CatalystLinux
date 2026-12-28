@@ -10,9 +10,17 @@ A section starts `## <version>`, optionally `· <date>`. `### ` groups its
 lines; each line is a `- ` bullet, short and in plain words. Anything before
 the first section (this introduction) is not shown.
 
+## 1.8.3
+
+The IMU comes up on every boot, and the CAN bus stops filling the log while the robot is off.
+
+### Fixed
+- The IMU still read WHO_AM_I 0x00 on 1.8.2: SPI1's APB clock gate (`PCLK_SPI1`) was closed while the driver probed (`docs/IMU-root-cause-PCLK_SPI1-gate.md`). `&spi1` now names `PCLK_SPI1` as well, and a new boot step, `catalyst-imu`, checks that the IMU bound before anything reads it; if it did not, it opens SPI1's two clock gates and binds the driver again, the fix proven on the board, and says so in the system log.
+- With no CAN traffic, the rate search re-set the 1M/8M mode every 4 s, and the kernel logged `bitrate error 1.3%` each time (8 Mbit/s data is 7.89 Mbit/s on the 300 MHz CAN clock, as designed). After one silent sweep the Arc now listens in 1M/5M, whose timing is exact, until anything appears on the bus, then searches again: the line is logged once per search.
+
 ## 1.8.2
 
-A page for the demo on the board itself, the demo running at boot, and a redrawn status page. The IMU fix is also corrected: the real cause was the `PCLK_SPI1` (apb) clock gate, not the `spiclk` mux.
+A page for the demo on the board itself, the demo running at boot, and a redrawn status page.
 
 ### New
 - `catalyst-nt-web`, on by default: the board's own NetworkTables 4.1 server on port 5810, and a page at `http://<the Arc's address>:5806` that shows `/Catalyst/Demo` live: benchmark results, the fused pose, velocity, health, the six IMU axes with short graphs, and the summary. It loads nothing from the internet. AdvantageScope can connect to the Arc's 5810 too.
@@ -20,9 +28,6 @@ A page for the demo on the board itself, the demo running at boot, and a redrawn
 
 ### Changed
 - The status page at `http://<arc>:5805/` is redrawn in the Bezel style: an overall health colour with a badge per subsystem (link, IMU, CAN, temperature, resources), big numbers for the CPU, temperature, memory, IMU axes, fused pose and CAN rate, a pose trail, the benchmark results as tiles, and a layout that fits a phone. It reconnects by itself after 5 s without data.
-
-### Fixed
-- The IMU still read WHO_AM_I 0x00 on 1.8.1 because `assigned-clocks` only pinned `CLK_SPI1` (spiclk) and left `PCLK_SPI1` (apb_pclk) gated off: the controller probed, but the APB clock's gate stayed closed. `&spi1` now pins both clocks, so the IMU probes on every boot. See `docs/IMU-root-cause-PCLK_SPI1-gate.md`.
 
 ## 1.8.1
 

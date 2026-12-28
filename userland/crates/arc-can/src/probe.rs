@@ -32,8 +32,16 @@
 //!    [`ProbeConfig::watch_strikes`] bad intervals in a row (errors over the
 //!    limit, or the controller error-passive or bus-off) send it back to 1.
 //!    A silent bus (robot off) changes nothing.
-//! 5. A silent bus while probing: the cycle simply repeats until the robot
-//!    is on.
+//! 5. A silent bus while probing: after one cycle in which no candidate saw
+//!    a frame or an error, the Arc stops cycling and listens (still
+//!    listen-only) in [`ProbeConfig::idle`] for [`ProbeConfig::idle_ms`] at a
+//!    time, until anything shows up, then probes again. The idle mode is one
+//!    whose bit timing is exact (1M/5M FD): it reads classic and 5 Mbit/s
+//!    traffic and counts other data rates as errors, so any traffic wakes it.
+//!    Re-setting the 8 Mbit/s candidate every few seconds made the kernel log
+//!    `bitrate error 1.3%` each time (7.89 Mbit/s is the nearest rate the
+//!    300 MHz CAN clock gives; see busmode.rs); now it is logged once per
+//!    sweep, not once every 4 s while the robot is off.
 //!
 //! A fixed setting in `/data/catalyst/can` skips all of this.
 
@@ -60,6 +68,11 @@ pub struct Observation {
 impl Observation {
     pub fn total(&self) -> u64 {
         self.frames + self.fd_frames
+    }
+
+    /// Anything at all on the bus: a frame or an error.
+    pub fn active(&self) -> bool {
+        self.total() > 0 || self.errors > 0
     }
 }
 
@@ -101,6 +114,10 @@ pub struct ProbeConfig {
     pub watch_ms: u64,
     /// Bad checks in a row that send a found mode back to probing.
     pub watch_strikes: u32,
+    /// Where to listen once a whole cycle was silent; `None` keeps cycling.
+    pub idle: Option<CanMode>,
+    /// How long each idle listen lasts.
+    pub idle_ms: u64,
 }
 
 impl Default for ProbeConfig {
@@ -115,9 +132,15 @@ impl Default for ProbeConfig {
             classic_cycles: 3,
             watch_ms: 1000,
             watch_strikes: 3,
+            idle: AUTO_CANDIDATES.iter().copied().find(|m| *m == IDLE_MODE),
+            idle_ms: 5000,
         }
     }
 }
+
+/// The idle listening mode: 1 Mbit/s nominal, 5 Mbit/s data, both exact at
+/// the 300 MHz CAN clock.
+pub const IDLE_MODE: CanMode = CanMode::Fd { bitrate: 1_000_000, dbitrate: 5_000_000 };
 
 /// Judge one listening period in `mode`.
 pub fn judge(mode: &CanMode, obs: &Observation, cfg: &ProbeConfig) -> Verdict {
@@ -155,12 +178,16 @@ struct Cycle {
     fd_seen: bool,
     /// The classic candidate read enough with no error.
     classic_clean: bool,
+    /// Any candidate saw a frame or an error.
+    activity: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Stage {
     Probing { index: usize },
     Holding { mode: CanMode },
+    /// The last cycle was silent: listening in the idle mode.
+    Idle { mode: CanMode },
     Found { mode: CanMode, strikes: u32 },
 }
 
@@ -206,7 +233,7 @@ impl Prober {
     /// Where it is, for the state file.
     pub fn phase(&self) -> Phase {
         match self.stage {
-            Stage::Probing { .. } => Phase::Probing,
+            Stage::Probing { .. } | Stage::Idle { .. } => Phase::Probing,
             Stage::Holding { .. } => Phase::Holding,
             Stage::Found { .. } => Phase::Found,
         }
@@ -216,7 +243,7 @@ impl Prober {
     pub fn mode(&self) -> CanMode {
         match self.stage {
             Stage::Probing { index } => self.cfg.candidates[index],
-            Stage::Holding { mode } | Stage::Found { mode, .. } => mode,
+            Stage::Holding { mode } | Stage::Idle { mode } | Stage::Found { mode, .. } => mode,
         }
     }
 
@@ -233,6 +260,7 @@ impl Prober {
         match self.stage {
             Stage::Probing { index } => {
                 let mode = self.cfg.candidates[index];
+                self.cycle.activity |= obs.active();
                 match judge(&mode, obs, &self.cfg) {
                     Verdict::Confirmed => return self.commit(mode),
                     Verdict::NominalOnly { clean, fd_seen } => {
@@ -266,6 +294,12 @@ impl Prober {
                     }
                 }
             }
+            Stage::Idle { mode } => {
+                if obs.active() {
+                    return self.restart();
+                }
+                Action::Listen { mode, ms: self.cfg.idle_ms }
+            }
             Stage::Found { mode, strikes } => {
                 let bad = matches!(judge(&mode, obs, &self.cfg), Verdict::Wrong);
                 let strikes = if bad { strikes + 1 } else { 0 };
@@ -293,6 +327,13 @@ impl Prober {
         if let Some(mode) = c.nominal {
             self.stage = Stage::Holding { mode };
             return Action::Listen { mode, ms: self.cfg.hold_ms };
+        }
+        if !c.activity {
+            if let Some(mode) = self.cfg.idle {
+                self.stage = Stage::Idle { mode };
+                self.cycle = Cycle::default();
+                return Action::Listen { mode, ms: self.cfg.idle_ms };
+            }
         }
         self.stage = Stage::Probing { index: 0 };
         self.cycle = Cycle::default();
@@ -442,6 +483,51 @@ mod tests {
             }
         }
         panic!("not found");
+    }
+
+    #[test]
+    fn a_silent_bus_stops_resetting_the_8m_mode_and_still_finds_8m() {
+        let mut p = prober();
+        let mut a = p.start();
+        let mut fd8_listens = 0;
+        for _ in 0..50 {
+            let Action::Listen { mode, ms } = a else { panic!("{a:?}") };
+            if mode == FD8 {
+                fd8_listens += 1;
+            } else if mode == IDLE_MODE && ms == 5000 {
+                assert_eq!(p.phase(), Phase::Probing);
+            }
+            a = p.feed(&QUIET);
+        }
+        assert_eq!(fd8_listens, 1, "one sweep, then idle");
+        assert_eq!(a, Action::Listen { mode: IDLE_MODE, ms: 5000 });
+        // Robot on at 1/8: the idle listener sees errors, which wakes the sweep.
+        let bus = Bus { nominal: 1_000_000, rate: Some(8_000_000), classic: 50, brs: 20, plain_fd: 0 };
+        for _ in 0..12 {
+            match a {
+                Action::Listen { mode, .. } => a = p.feed(&bus.seen_in(mode)),
+                Action::Commit { mode } => {
+                    assert_eq!(mode, FD8);
+                    return;
+                }
+                Action::Watch { .. } => unreachable!(),
+            }
+        }
+        panic!("not found");
+    }
+
+    #[test]
+    fn without_an_idle_mode_a_silent_bus_keeps_cycling() {
+        let mut p = Prober::new(ProbeConfig { idle: None, ..ProbeConfig::default() }).unwrap();
+        let mut a = p.start();
+        let mut fd8_listens = 0;
+        for _ in 0..40 {
+            if let Action::Listen { mode: FD8, .. } = a {
+                fd8_listens += 1;
+            }
+            a = p.feed(&QUIET);
+        }
+        assert_eq!(fd8_listens, 10);
     }
 
     #[test]

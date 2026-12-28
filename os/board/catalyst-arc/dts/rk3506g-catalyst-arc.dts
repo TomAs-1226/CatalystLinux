@@ -362,14 +362,15 @@
 	pinctrl-0 = <&rm_io26_spi1_clk &rm_io27_spi1_mosi &rm_io28_spi1_miso>;
 	cs-gpios = <&gpio1 RK_PC0 GPIO_ACTIVE_LOW>, <&gpio0 RK_PA0 GPIO_ACTIVE_LOW>;
 	/*
-	 * Fix the SPI1 clock gate problem (measured on 1.8.2, root-caused to the
-	 * gate, not the mux): with only CLK_SPI1 pinned, PCLK_SPI1's gate is left
-	 * disabled, so the controller's registers read back 0x1 and the IMU's
-	 * WHO_AM_I comes back 0x00 even though rockchip-spi probed. Pin BOTH
-	 * spiclk and apb_pclk to 100 MHz: the APB clock gate is the one that was
-	 * closed (opening just PCLK_SPI1's gate made the IMU probe, opening only
-	 * CLK_SPI1's did not). The driver then divides spiclk down to the 10 MHz
-	 * the IMU asks for.
+	 * SPI1's clocks (measured on 1.8.2, docs/IMU-root-cause-PCLK_SPI1-gate.md):
+	 * the IMU's first WHO_AM_I read 0x00 while PCLK_SPI1's gate (CLKGATE_CON(12)
+	 * bit 12) was closed, and opening that gate by hand and rebinding made it
+	 * probe. Both clocks are named here so their rates are set before the
+	 * driver probes; assigned-clocks sets rates and parents only, it opens no
+	 * gate (PCLK_SPI1 is a plain gate, so its "rate" is its parent's). Whether
+	 * this alone is enough is for the board to show: the boot step
+	 * catalyst-imu checks that the IMU bound and, if not, opens both gates and
+	 * binds it again. The driver divides spiclk down to the IMU's 10 MHz.
 	 */
 	assigned-clocks = <&cru CLK_SPI1>, <&cru PCLK_SPI1>;
 	assigned-clock-rates = <100000000>, <100000000>;

@@ -27,6 +27,9 @@
 # 11. catalyst-nt-web and catalyst-demo: installed, executable and started at
 #     boot (post-build), on by default, their settings from their configs,
 #     unsafe values refused, the demo after the NT server, both off core 1.
+# 12. catalyst-imu: started at boot before the IMU's readers; leaves a bound
+#     IMU alone; otherwise opens exactly SPI1's two clock gates and rebinds
+#     spi1.0 once; does nothing on a board without spi1.0.
 # (arc-run, the .arc runtime, is userland/crates/arc-runtime: `cargo test`;
 # the CAN prober's decisions are userland/crates/arc-can's `cargo test`;
 # catalyst-cpu's are userland/crates/arc-cpu's.)
@@ -67,7 +70,7 @@ mkdir -p "$R/etc/catalyst" "$R/proc" "$R/sys/class/thermal/thermal_zone0" \
 	"$R/sys/bus/iio/devices/iio:device0" "$R/sys/bus/iio/devices/iio:device1" \
 	"$R/sys/bus/iio/devices/iio:device2" "$R/dev" "$R/run/catalyst" \
 	"$R/sys/devices/system/cpu/cpu0/cpufreq" "$R/sys/class/thermal/cooling_device0" "$R/data/catalyst"
-printf 'version=1.8.2-arc\nbuild=1\n' >"$R/etc/catalyst/version"
+printf 'version=1.8.3-arc\nbuild=1\n' >"$R/etc/catalyst/version"
 echo "1234.56 2000.00" >"$R/proc/uptime"
 echo "0.15 0.10 0.05 1/80 321" >"$R/proc/loadavg"
 echo 48250 >"$R/sys/class/thermal/thermal_zone0/temp"
@@ -99,7 +102,7 @@ printf 'SERIAL=ab12\nQUALIFIED_KHZ=1416000\nMAX=auto\n' >"$R/data/catalyst/cpu.c
 printf 'phase=fixed\nmode=classic\nbitrate=1000000\nlisten_only=no\nsince=5\n' >"$R/run/catalyst/can"
 
 cat >"$T/want" <<'EOF'
-version: 1.8.2-arc
+version: 1.8.3-arc
 uptime: 1234s
 load: 0.15 0.10 0.05
 temp: 48.2 C
@@ -606,6 +609,47 @@ got=$(plan ntweb "$T/none.conf" "$OV/usr/lib/catalyst/cpus.sh" | cut -d' ' -f1-4
 if [ "$got" = "run: $T/taskset -c 0,2" ]; then ok "core plan: nt-web on cores 0 and 2"; else bad "core plan: nt-web: $got"; fi
 got=$(plan demo "$T/none.conf" "$OV/usr/lib/catalyst/cpus.sh" | cut -d' ' -f1-5)
 if [ "$got" = "run: $T/taskset -c 0,2 /usr/bin/catalyst-demo" ]; then ok "core plan: catalyst-demo on cores 0 and 2, off ghostd's core"; else bad "core plan: catalyst-demo: $got"; fi
+
+# --- 12. catalyst-imu: the IMU check and its fallback ---
+IMU="$OV/etc/init.d/catalyst-imu"
+if grep -q "etc/init.d/catalyst-imu " "$PB" && grep -qx "link default catalyst-imu" "$PB"; then
+	ok "catalyst-imu: made executable and started at boot by post-build"
+else
+	bad "catalyst-imu: post-build must chmod and link it"
+fi
+if grep -q 'before catalyst-telemetryd catalyst-demo catalyst-ghostd catalyst-arc-run' "$IMU"; then
+	ok "catalyst-imu runs before the IMU's readers"
+else
+	bad "catalyst-imu must run before telemetryd, demo, ghostd and arc-run"
+fi
+mkdir -p "$T/imubin"
+printf '#!/bin/sh\necho "$*" >>"%s/devmem.log"\n[ -n "${IMU_FIX:-}" ] && { mkdir -p "$CATALYST_SYS/bus/iio/devices/iio:device1"; echo lsm6ds3tr-c_accel >"$CATALYST_SYS/bus/iio/devices/iio:device1/name"; }\nexit 0\n' "$T" >"$T/imubin/devmem"
+printf '#!/bin/sh\nexit 0\n' >"$T/imubin/modprobe"
+printf '#!/bin/sh\nexit 0\n' >"$T/imubin/logger"
+chmod +x "$T/imubin/devmem" "$T/imubin/modprobe" "$T/imubin/logger"
+imu() { # imu <sys root> [IMU_FIX=1]: run start() with OpenRC's helpers faked
+	rm -f "$T/devmem.log"
+	env PATH="$T/imubin:$PATH" CATALYST_SYS="$1" IMU_FIX="${2:-}" sh -c '
+		ebegin() { :; }; eend() { :; }; ewarn() { :; }
+		. "$0"; start' "$IMU"
+}
+S="$T/imusys"
+mkdir -p "$S/bus/spi/devices/spi1.0" "$S/bus/spi/drivers/st_lsm6dsx_spi" "$S/bus/iio/devices/iio:device0"
+echo saradc >"$S/bus/iio/devices/iio:device0/name"
+mkdir -p "$S/bus/iio/devices/iio:device1"; echo lsm6ds3tr-c_accel >"$S/bus/iio/devices/iio:device1/name"
+imu "$S"
+if [ ! -e "$T/devmem.log" ]; then ok "catalyst-imu leaves a bound IMU alone"; else bad "catalyst-imu touched a bound IMU"; fi
+rm -rf "$S/bus/iio/devices/iio:device1"
+imu "$S" 1
+if [ "$(cat "$T/devmem.log" 2>/dev/null)" = "0xff9a0830 32 0x30000000" ] \
+	&& [ "$(cat "$S/bus/spi/drivers/st_lsm6dsx_spi/bind" 2>/dev/null)" = spi1.0 ]; then
+	ok "catalyst-imu opens SPI1's two clock gates and rebinds spi1.0"
+else
+	bad "catalyst-imu fallback: devmem '$(cat "$T/devmem.log" 2>/dev/null)', bind '$(cat "$S/bus/spi/drivers/st_lsm6dsx_spi/bind" 2>/dev/null)'"
+fi
+rm -rf "$S/bus/spi/devices/spi1.0" "$S/bus/iio/devices/iio:device1"
+imu "$S"
+if [ ! -e "$T/devmem.log" ]; then ok "catalyst-imu does nothing without spi1.0"; else bad "catalyst-imu without spi1.0"; fi
 
 echo
 if [ "$fail" -eq 0 ]; then echo "test-arc: all passed"; else echo "test-arc: $fail failed"; exit 1; fi
