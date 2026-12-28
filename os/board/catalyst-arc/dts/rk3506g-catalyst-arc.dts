@@ -87,22 +87,39 @@
 	};
 
 	/*
-	 * The Cortex-M0 real-time core. Rockchip does not drive the M0 through
-	 * remoteproc (there is no remoteproc driver for it); it uses its own AMP
-	 * framework. The "rockchip,amp" driver
-	 * (drivers/soc/rockchip/rockchip_amp.c) turns on the M0's clock domain
-	 * and the interrupt mux (INTMUX) that feeds the M0's NVIC. The M0 then
-	 * talks to Linux over rpmsg, below, through the mailbox.
+	 * The Cortex-M0 real-time core and its firmware loader
+	 * (firmware/m0/linux/catalyst-arc-m0.c, built by the catalyst-arc-m0
+	 * package together with the firmware it loads). At probe it holds the
+	 * M0 in reset, turns on the clocks below, checks
+	 * /lib/firmware/catalyst/arc-m0.bin (size, ABI, addresses, CRC-32),
+	 * copies it to the M0's 32 KiB code window at 0xfff84000, has OP-TEE map
+	 * the M0's address 0 there and only then releases the M0. Without the
+	 * package, or with a bad image, the M0 stays in reset, so it never runs
+	 * whatever the SRAM holds. This replaces Rockchip's "rockchip,amp" node,
+	 * which only turned the M0's clocks on.
 	 *
-	 * The M0's firmware is NOT loaded by Linux here: it lives in the M0's
-	 * code SRAM at 0xfff80000 (see mcu@fff80000 in reserved-memory) and is
-	 * put there and released by U-Boot or a loader; this driver only
-	 * supplies its clocks. No UART4 console: its RM_IO27/28 pins are SPI1
-	 * MOSI/MISO on this board.
+	 * reg: the code window; the firmware's status page (inside the rpmsg
+	 * carve-out, unused by Linux's rpmsg driver); and the three single
+	 * words Rockchip's U-Boot writes to start the M0 (PMU M0 reset/irq mask,
+	 * CRU gate 5, GRF SysTick calibration). They lie inside blocks other
+	 * drivers own; the loader maps only these words and changes nothing else.
+	 * No UART4 console for the M0: its pins are SPI1 MOSI/MISO on this board.
 	 */
-	rockchip_amp: rockchip-amp {
-		compatible = "rockchip,amp";
-		clocks = <&cru HCLK_M0>, <&cru STCLK_M0>, <&cru PCLK_INTMUX>;
+	arc_m0: mcu@fff84000 {
+		compatible = "catalyst,arc-m0";
+		reg = <0xfff84000 0x8000>,
+		      <0x07c10000 0x1000>,
+		      <0xff90000c 0x4>,
+		      <0xff9a0814 0x4>,
+		      <0xff288090 0x4>;
+		reg-names = "tcm", "status", "pmu", "cru-gate", "grf-calib";
+		clocks = <&cru HCLK_M0>, <&cru STCLK_M0>,
+			 <&cru PCLK_TIMER>, <&cru CLK_TIMER0_CH5>;
+		clock-names = "hclk", "stclk", "pclk_timer", "timer";
+		/* The M0's microsecond clock: TIMER0 channel 5 from the 24 MHz crystal. */
+		assigned-clocks = <&cru CLK_TIMER0_CH5>;
+		assigned-clock-rates = <24000000>;
+		firmware-name = "catalyst/arc-m0.bin";
 		status = "okay";
 	};
 
@@ -399,10 +416,11 @@
 
 /*
  * The M0's share of memory, carved out of the top of the 128 MiB DDR:
- * rpmsg@7c00000 holds the two rpmsg vrings (128 KiB, no-map); rpmsg-dma@7c20000
- * is the DMA pool for rpmsg message buffers; mcu@fff80000 is the M0's own code
- * SRAM (a fixed SoC address, not DDR; no-map just documents that Linux must
- * never touch it).
+ * rpmsg@7c00000 holds the two rpmsg vrings (the first 64 KiB) and the M0
+ * firmware's status page (at 0x07c10000; no-map); rpmsg-dma@7c20000 is the DMA
+ * pool for rpmsg message buffers; mcu@fff80000 is on-chip SRAM (a fixed SoC
+ * address, not DDR): the M0 runs from its upper 32 KiB at 0xfff84000, and
+ * no-map documents that Linux itself must never use it.
  */
 &reserved_memory {
 	rpmsg_reserved: rpmsg@7c00000 {

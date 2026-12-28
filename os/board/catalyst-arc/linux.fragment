@@ -153,11 +153,13 @@ CONFIG_CRYPTO_SHA512=y
 # CONFIG_ROCKCHIP_DSMC_SLAVE is not set
 # CONFIG_ROCKCHIP_FLEXBUS_DAC is not set
 
-# --- the Cortex-M0 real-time core (Rockchip's AMP framework, not remoteproc) ---
-# Rockchip has no remoteproc driver for the RK3506 M0. The M0 is brought up by
-# the "rockchip,amp" driver (turns on its clocks + INTMUX) and talks to Linux
-# over rpmsg through the mailbox: drivers/rpmsg/rockchip_rpmsg_mbox.c over
+# --- the Cortex-M0 real-time core (not remoteproc) ---
+# Rockchip has no remoteproc driver for the RK3506 M0. The M0 is loaded and
+# started by catalyst-arc-m0.ko (package catalyst-arc-m0, firmware/m0; DT node
+# mcu@fff84000), which checks the image first, and talks to Linux over rpmsg
+# through the mailbox: drivers/rpmsg/rockchip_rpmsg_mbox.c over
 # drivers/mailbox/rockchip-mailbox.c. Nothing here needs CONFIG_REMOTEPROC.
+# CONFIG_ROCKCHIP_AMP stays built in, but no DT node binds it any more.
 CONFIG_MAILBOX=y
 CONFIG_ROCKCHIP_MBOX=y
 CONFIG_ROCKCHIP_AMP=y

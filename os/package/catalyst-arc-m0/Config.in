@@ -1,0 +1,16 @@
+config BR2_PACKAGE_CATALYST_ARC_M0
+	bool "catalyst-arc-m0"
+	depends on BR2_LINUX_KERNEL
+	depends on BR2_PACKAGE_HOST_ARM_GNU_TOOLCHAIN_SUPPORTS
+	help
+	  The Catalyst Arc's Cortex-M0 real-time firmware (RT-Thread +
+	  rpmsg-lite, firmware/m0) and the kernel module that loads it
+	  (catalyst-arc-m0.ko), plus m0ctl, a test tool. Installs the
+	  32 KiB image as /lib/firmware/catalyst/arc-m0.bin.
+
+	  The loader starts the M0 only with a valid image of the
+	  matching ABI; without this package the M0 stays in reset.
+	  Needs the device tree's mcu@fff84000 node.
+
+comment "catalyst-arc-m0 needs a Linux kernel and an x86_64 or aarch64 build host"
+	depends on !BR2_LINUX_KERNEL || !BR2_PACKAGE_HOST_ARM_GNU_TOOLCHAIN_SUPPORTS

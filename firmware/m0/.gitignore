@@ -1,0 +1,4 @@
+.deps/
+build/
+tests/xcheck/target/
+tests/xcheck/Cargo.lock

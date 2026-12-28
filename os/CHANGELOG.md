@@ -21,6 +21,7 @@ The Catalyst Arc as a real sensor board: its own IMU, CAN FD found by itself, a 
 - A robot program at `/data/catalyst/autorun.arc` starts at power on again. It must be signed with a key under `/data/catalyst/arc-keys/`, or allowed unsigned by creating `/data/catalyst/arc-allow-unsigned`. `touch /data/catalyst/autorun.off` turns it off.
 - A live dashboard at `http://<the Arc's address>:5805`: IMU, CAN, temperature, CPU and memory, read-only. It loads nothing from the internet. Benchmarks on it are off unless the config turns them on.
 - `catalyst-bench` measures the board: NEON, AES, memory and the pose filter.
+- The board's Cortex-M0 runs real-time firmware (RT-Thread): microsecond timestamps, four quadrature encoders on DI1–DI8, and a heartbeat to Linux over rpmsg. A loader checks the firmware before starting the core, so the M0 never runs a bad image. `m0ctl` talks to it; `catalyst-status m0` shows its state. The IMU and CAN stay with Linux for now.
 - The CAN sniffer listens only: per-device rates, bus load (CAN FD frames counted at their real length), devices gone quiet, duplicate ids and the robot's heartbeat, with candump logs. The old motor gateway is gone.
 
 ### Catalyst Ghost
