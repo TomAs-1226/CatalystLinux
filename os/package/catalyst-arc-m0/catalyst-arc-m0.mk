@@ -26,6 +26,14 @@ CATALYST_ARC_M0_EXTRA_DOWNLOADS = \
 
 CATALYST_ARC_M0_MODULE_SUBDIRS = linux
 
+# A local package (SITE_METHOD = local) has no download step, so Buildroot
+# never fetches EXTRA_DOWNLOADS for it. Fetch them here with Buildroot's own
+# DOWNLOAD (cached in the download dir, checked against the .hash file).
+define CATALYST_ARC_M0_FETCH_DEPS
+	$(foreach f,$(CATALYST_ARC_M0_EXTRA_DOWNLOADS),$(call DOWNLOAD,$(f))$(sep))
+endef
+CATALYST_ARC_M0_PRE_BUILD_HOOKS += CATALYST_ARC_M0_FETCH_DEPS
+
 define CATALYST_ARC_M0_BUILD_CMDS
 	rm -rf $(@D)/deps
 	mkdir -p $(@D)/deps/rt-thread $(@D)/deps/rpmsg-lite
