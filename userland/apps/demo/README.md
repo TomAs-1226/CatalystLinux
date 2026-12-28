@@ -34,9 +34,9 @@ catalyst-demo --bench-after 30 --bench-every 600
 |---|---|---|
 | `Summary` | string | 一句话板子摘要(GFLOPS/DSP/AES/内存/加速比) |
 | `Bench/<name>` | double | 每个 benchmark 结果,如 `neon_fma_gflops`、`dsp_biquad`、`aes_hw`、`aes_sw`、`mem_bw`、`fusion_latency`、`multicore_speedup` |
-| `Pose` | struct:Pose2d | 融合位姿(x/y 米, θ 弧度) |
+| `Pose` | struct:Pose2d | 融合位姿(x/y 米, θ 弧度)。只有 IMU, 是航位推算, 见下 |
 | `Velocity` | double[3] | vx, vy, ω |
-| `Health` | double[3] | 位置 σ、航向 σ、ok(0/1) |
+| `Health` | double[4] | 位置 σ、航向 σ、ok(0/1)、still(0/1: 静止, 零速更新在压住速度) |
 | `IMU/AccelX..Z`、`IMU/GyroX..Z` | double | LSM6DS3 原始值(m/s²、rad/s) |
 
 benchmark 要占满一个核几秒, 所以在机器人上它只在启动约 30 秒后跑一次, 之后每 10 分钟一次,
@@ -44,6 +44,22 @@ benchmark 要占满一个核几秒, 所以在机器人上它只在启动约 30 �
 ghostd 在跑的时候 (`/run/catalyst-ghostd.pid` 指向活进程) 跳过 3 核加速比测试, Summary 里会写明。
 注意: 后台核只有 0 和 2, 所以 ghostd 不跑时测出的"3 核"加速比其实最多用到 2 个核。
 传感器/位姿每 100ms 推一次; IMU 值按 IIO 的 `in_<类>_<轴>_scale` 或共享的 `in_<类>_scale` 换算成 m/s²、rad/s。
+
+## 位姿可信吗
+
+不可信, 只能看个样子。demo 只有 IMU, 没有光流、没有 AprilTag, 所以 `Pose` 是航位推算
+(dead reckoning):
+
+- 1.8.4 起 `sensor-merge` 会先扣掉重力 (陀螺仪积分的姿态, 用加速度计方向慢慢校正),
+  板子静止时还会把速度钉在 0 (零速更新, ZUPT) 并在静止时学陀螺仪零偏。所以板子放在桌上,
+  x/y 基本不动, θ 只在开机头几秒漂一点。
+- 一旦板子动起来, 加速度计的噪声和剩下的姿态误差会被积分两次, 位置照样会漂;
+  没有绝对航向, θ 也会随剩下的零偏慢慢漂。
+- `ok`(Health[2]) 只有在收到 AprilTag 之后才可能是 1, 所以 demo 里永远是 0。
+  网页上位姿那一格写着 "dead reckoning · not corrected"。
+
+要让位姿真能用, 得接光流 (`Obs::Flow`) 或 AprilTag (`Obs::AprilTag`), 见
+`docs/交接-2026-12-28-1.8.4.md` 的第二阶段计划。
 
 ## 在 AdvantageScope 里看
 

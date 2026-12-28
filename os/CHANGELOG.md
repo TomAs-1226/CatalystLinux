@@ -10,6 +10,21 @@ A section starts `## <version>`, optionally `· <date>`. `### ` groups its
 lines; each line is a `- ` bullet, short and in plain words. Anything before
 the first section (this introduction) is not shown.
 
+## 1.8.4
+
+The demo's pose stays put while the board sits still, instead of running off by hundreds of metres a minute; the page says plainly that it is not corrected.
+
+### Fixed
+- The fused pose took the accelerometer's x and y as the robot's own acceleration, but they include part of gravity whenever the board is not perfectly level: on a desk at a few degrees of tilt (AccelX 0.73, AccelY −0.27 m/s²) that is a constant 0.78 m/s², and the pose ran away as 0.39·t² metres. `sensor-merge` now keeps the board's tilt (the gyro, slowly pulled towards the accelerometer's direction), takes gravity out and turns what is left into the level frame before integrating it. Every user of the pose filter gets this: catalyst-demo, telemetryd, ghostd and the M0 IMU path.
+- While the IMU says the board is standing still (for 0.25 s turning under 2°/s, and the accelerometer steady and close to gravity), the filter pins the velocity to zero and learns the gyro's bias on all three axes. In a simulated minute at rest with the 1.8.3 board's tilt and gyro bias, the position stays within 2 cm and the heading moves under 1°, all of it in the first seconds while the bias is learnt (1.8.3 drifted 0.13°/s). The zero-velocity update stands down while a flow sensor reports, since only flow can tell gliding from standing.
+- The planar acceleration `recovery` uses to spot a hit no longer includes the tilt's share of gravity.
+
+### Changed
+- The demo page's pose is marked "dead reckoning · not corrected" and its figures are dimmed until a correction exists, and the velocity shows "still · zupt" while the zero-velocity update holds it. `/Catalyst/Demo/Health` has a fourth value for that (1 = still).
+
+### Known limits
+- With only the IMU, the position is still dead reckoning: once the board moves, accelerometer noise and the small remaining tilt error are integrated twice and the pose drifts, and the heading drifts with whatever gyro bias is left. An IMU also cannot tell standing still from gliding at a steady speed on a smooth floor. Only a flow sensor or AprilTags fix that; the pose is `ok` only after a tag, so the demo's stays 0.
+
 ## 1.8.3
 
 The IMU comes up on every boot and reads at 416 Hz (the demo page at 100 Hz), and the CAN bus stops filling the log while the robot is off.

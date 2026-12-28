@@ -117,6 +117,11 @@ h2 { margin: 30px 4px 12px; }
   transition: background-color var(--dur-effects) var(--ease-crit), color var(--dur-effects) var(--ease-crit);
 }
 .chip.on { background: var(--bezel-ice); color: var(--bezel-on-ice); }
+/* A pose nothing outside the IMU corrects: say so in the signal colour. */
+.chip.warn { background: var(--bezel-signal); color: var(--bezel-on-signal); }
+.tile-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin-bottom: 10px; }
+.tile .tile-head .label { margin-bottom: 0; }
+.tile.untrusted .big { color: var(--bezel-dim); }
 
 .spark {
   display: block; width: 100%; height: 56px; margin-top: 14px;
@@ -161,18 +166,25 @@ h2 { margin: 30px 4px 12px; }
       <div class="summary val" id="summary">—</div>
     </section>
 
-    <section class="tile span-6" id="t-pose">
-      <span class="label">fused pose</span>
+    <section class="tile span-6 untrusted" id="t-pose">
+      <div class="tile-head">
+        <span class="label">fused pose</span>
+        <span class="chip warn" id="pose-trust">dead reckoning · not corrected</span>
+      </div>
       <div class="trio">
         <div><div class="big val" id="pose-x">—</div><div class="unit">x · m</div></div>
         <div><div class="big val" id="pose-y">—</div><div class="unit">y · m</div></div>
         <div><div class="big val" id="pose-t">—</div><div class="unit">θ · °</div></div>
       </div>
       <div class="note" id="pose-rad"></div>
+      <div class="note" id="pose-why">IMU only: no flow sensor or AprilTag corrects it. It holds still while the board does, and drifts once the board moves.</div>
     </section>
 
     <section class="tile span-3" id="t-vel">
-      <span class="label">velocity</span>
+      <div class="tile-head">
+        <span class="label">velocity</span>
+        <span class="chip" id="vel-still">—</span>
+      </div>
       <div class="mid val" id="vel-x">—</div><div class="unit">vx · m/s</div>
       <div class="mid val" id="vel-y">—</div><div class="unit">vy · m/s</div>
       <div class="mid val" id="vel-w">—</div><div class="unit">ω · rad/s</div>
@@ -377,6 +389,21 @@ h2 { margin: 30px 4px 12px; }
         const chip = $('health-ok');
         setText(chip, ok ? 'ok' : 'not ok');
         chip.classList.toggle('on', ok);
+        // ok needs an absolute fix (an AprilTag); without one the pose is
+        // the IMU's dead reckoning, whatever its σ says.
+        const trust = $('pose-trust');
+        setText(trust, ok ? 'corrected' : 'dead reckoning · not corrected');
+        trust.classList.toggle('warn', !ok);
+        trust.classList.toggle('on', ok);
+        $('t-pose').classList.toggle('untrusted', !ok);
+        $('pose-why').hidden = ok;
+        // Health[3], from 1.8.4: the zero-velocity update holds the pose.
+        const still = $('vel-still');
+        if (v.length > 3) {
+          const s = v[3] === 1 || v[3] === true;
+          setText(still, s ? 'still · zupt' : 'moving');
+          still.classList.toggle('on', s);
+        }
         mark(topic, [$('health-pos'), $('health-head')]);
         break;
       }

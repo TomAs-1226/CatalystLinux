@@ -15,7 +15,7 @@
 //!
 //! | observation | what it corrects |
 //! |---|---|
-//! | [`Obs::Imu`] (LSM6DS3, or the Pigeon 2 over NetworkTables) | ω from the gyro; the accelerometer drives the velocity between corrections |
+//! | [`Obs::Imu`] (LSM6DS3, or the Pigeon 2 over NetworkTables) | ω from the gyro; the accelerometer, gravity taken out, drives the velocity between corrections; standing still pins the velocity to zero |
 //! | [`Obs::ImuPair`] (both IMUs at once) | the same, plus `imu-fusion`'s rigid-body check: a structure that flexes, or a hit, shows up there |
 //! | [`Obs::Flow`] (PMW3901, already rotation-compensated) | the robot's velocity, in its own frame |
 //! | [`Obs::Yaw`] (the Pigeon's fused yaw) | heading |
@@ -25,6 +25,24 @@
 //! rejected, so one bad detection cannot throw the pose across the field.
 //! After a hit, when the filter itself is what went wrong, the caller (the
 //! `recovery` stage) resets it with [`PoseFuser::reset_absolute`].
+//!
+//! ## Gravity, and what the IMU alone can do
+//!
+//! An IMU sample's `lin_acc` is specific force: gravity included, +9.81 m/s²
+//! up at rest. [`gravity::Leveler`] keeps the robot's tilt (gyro, slowly
+//! corrected by the accelerometer's direction), takes `g` out and turns what
+//! is left into the level frame before the filter integrates it, and notices
+//! when the robot stands still: then the velocity is pinned to zero (a
+//! zero-velocity update, while no flow sensor reports) and the gyro's bias is
+//! learnt. Before 1.8.4 the raw x/y went in, and a board tilted by 4° ran off
+//! at a constant 0.7 m/s².
+//!
+//! That stops the runaway; it does not make the IMU a position sensor. With
+//! only [`Obs::Imu`], position is dead reckoning: whatever noise and attitude
+//! error remain while the robot moves are integrated twice and the pose
+//! drifts, and the heading drifts by whatever gyro bias is left. The pose is
+//! [`FusedPose::ok`] only after an AprilTag (or [`PoseFuser::reset_absolute`]),
+//! and stays `ok` only while flow, tags or a yaw keep its uncertainty small.
 //!
 //! Units follow FrcCatalyst's ghost CSV: metres, degrees at the interface,
 //! seconds; inputs from sensors are `f32` as `imu-fusion` has them, and the
@@ -50,6 +68,9 @@
 #![allow(clippy::needless_range_loop)]
 
 use imu_fusion::{RigidPair, Sample, Vec3};
+
+pub mod gravity;
+pub use gravity::{GravityParams, Leveler};
 
 /// A pose: metres and degrees, the same type `ghost-replay` reads and writes.
 pub use ghost_replay::Pose as Pose2;
@@ -94,7 +115,9 @@ impl FusedPose {
 #[derive(Debug, Clone)]
 pub enum Obs {
     /// One IMU in the robot's frame (x forward, y left, z up): angular
-    /// velocity in rad/s, linear acceleration in m/s².
+    /// velocity in rad/s, and in `lin_acc` the accelerometer's specific force
+    /// in m/s², gravity included (+9.81 on z at rest and level), as
+    /// `lsm6ds3` gives it. The filter takes gravity out ([`gravity`]).
     Imu(Sample),
     /// Two IMUs read together (e.g. `a` the Pigeon 2, `b` the board's
     /// LSM6DS3), both in the robot's frame. Needs [`MergeParams::lever_arm`].
@@ -146,6 +169,16 @@ pub struct MergeParams {
     /// The longest step the filter predicts over in one go, seconds; a longer
     /// gap is treated as this long, so a stall cannot blow the state up.
     pub max_dt: f64,
+    /// Taking gravity out, the attitude, and when the robot is still.
+    pub gravity: GravityParams,
+    /// Tell the filter the velocity is zero while the IMU says the robot is
+    /// still (a zero-velocity update). Skipped while the flow sensor reports.
+    pub zupt: bool,
+    /// The zero-velocity update's noise, m/s.
+    pub zupt_sigma: f64,
+    /// Flow seen within this many seconds counts as reporting, and the
+    /// zero-velocity update stands down.
+    pub flow_fresh_s: f64,
 }
 
 impl Default for MergeParams {
@@ -165,6 +198,10 @@ impl Default for MergeParams {
             ok_pos_sigma: 0.3,
             ok_heading_sigma_deg: 5.0,
             max_dt: 0.1,
+            gravity: GravityParams::default(),
+            zupt: true,
+            zupt_sigma: 0.01,
+            flow_fresh_s: 0.5,
         }
     }
 }
@@ -187,10 +224,19 @@ pub struct Diagnostics {
     pub last_tag_nis: f64,
     /// The last tag that was rejected, if the latest tag was.
     pub last_rejected_tag: Option<Pose2>,
-    /// The latest planar acceleration magnitude, m/s² — a hit shows here.
+    /// The latest planar acceleration magnitude, gravity taken out, m/s² —
+    /// a hit shows here.
     pub accel_mag: f32,
     /// The latest rigid-body residual between the two IMUs, m/s².
     pub flex_mag: f32,
+    /// The IMU says the robot is standing still (see [`gravity`]).
+    pub still: bool,
+    /// The last IMU sample pinned the velocity to zero.
+    pub zupt: bool,
+    /// The gyro bias being taken out, rad/s (x, y, z).
+    pub gyro_bias: [f64; 3],
+    /// The tilt the filter keeps, degrees: roll, pitch.
+    pub tilt_deg: [f64; 2],
 }
 
 /// The filter. See the crate docs.
@@ -202,6 +248,8 @@ pub struct PoseFuser {
     t: f64,
     accel: Option<(f64, [f64; 2])>,
     last_flow_t: Option<f64>,
+    last_imu_t: Option<f64>,
+    level: Leveler,
     pair: RigidPair,
     diag: Diagnostics,
 }
@@ -228,6 +276,8 @@ impl PoseFuser {
             t: 0.0,
             accel: None,
             last_flow_t: None,
+            last_imu_t: None,
+            level: Leveler::default(),
             pair,
             diag: Diagnostics { since_tag_s: f64::INFINITY, ..Diagnostics::default() },
         }
@@ -362,24 +412,58 @@ impl PoseFuser {
     }
 
     fn imu(&mut self, s: Sample, other_gyro_z: Option<(f32, bool)>) {
-        let (ax, ay) = (s.lin_acc.x as f64, s.lin_acc.y as f64);
-        self.diag.accel_mag = ax.hypot(ay) as f32;
-        let flexing = other_gyro_z.is_some_and(|(_, f)| f);
-        if !flexing && ax.is_finite() && ay.is_finite() {
-            self.accel = Some((self.t, [ax, ay]));
-        } else {
-            self.accel = None;
-        }
+        let since = self.last_imu_t.map_or(0.0, |t0| (self.t - t0).clamp(0.0, self.p.max_dt));
+        self.last_imu_t = Some(self.t);
+        let v = |v: Vec3| [v.x as f64, v.y as f64, v.z as f64];
+        let wz_own = match self.level.update(&self.p.gravity, v(s.ang_vel), v(s.lin_acc), since) {
+            Some(lv) => self.imu_levelled(&lv, other_gyro_z.is_some_and(|(_, f)| f)),
+            None => {
+                // A sample with a bad value: no acceleration, and the gyro's
+                // z, if it is good, as it is.
+                self.accel = None;
+                self.diag.zupt = false;
+                s.ang_vel.z as f64 - self.level.bias()[2]
+            }
+        };
         let (wz, r) = match other_gyro_z {
             // Two gyros on one rigid body read the same ω: average them.
-            Some((wb, false)) => ((s.ang_vel.z as f64 + wb as f64) / 2.0, self.p.gyro_sigma.powi(2) / 2.0),
-            _ => (s.ang_vel.z as f64, self.p.gyro_sigma.powi(2)),
+            Some((wb, false)) => ((wz_own + wb as f64) / 2.0, self.p.gyro_sigma.powi(2) / 2.0),
+            _ => (wz_own, self.p.gyro_sigma.powi(2)),
         };
         if wz.is_finite() {
             let mut h = [[0.0; N]; 1];
             h[0][W] = 1.0;
             self.correct([wz - self.x[W]], h, [[r]]);
         }
+    }
+
+    /// The accelerometer half of an IMU sample: the levelled acceleration
+    /// for the next prediction, and the zero-velocity update. Returns the
+    /// gyro's z with its bias taken out.
+    fn imu_levelled(&mut self, lv: &gravity::Levelled, flexing: bool) -> f64 {
+        let [ax, ay] = lv.horiz;
+        self.diag.accel_mag = lv.horiz_raw[0].hypot(lv.horiz_raw[1]) as f32;
+        self.diag.still = lv.still;
+        self.diag.gyro_bias = self.level.bias();
+        let (roll, pitch) = self.level.roll_pitch();
+        self.diag.tilt_deg = [roll.to_degrees(), pitch.to_degrees()];
+        if !flexing {
+            self.accel = Some((self.t, [ax, ay]));
+        } else {
+            self.accel = None;
+        }
+        // Standing still: the velocity is zero, unless the flow sensor (which
+        // measures velocity, and can tell gliding from standing) reports.
+        let flow_fresh = self.last_flow_t.is_some_and(|t0| self.t - t0 <= self.p.flow_fresh_s);
+        self.diag.zupt = self.p.zupt && lv.still && !flow_fresh;
+        if self.diag.zupt {
+            let r = self.p.zupt_sigma.powi(2);
+            let mut h = [[0.0; N]; 2];
+            h[0][VX] = 1.0;
+            h[1][VY] = 1.0;
+            self.correct([-self.x[VX], -self.x[VY]], h, [[r, 0.0], [0.0, r]]);
+        }
+        lv.ang_vel[2]
     }
 
     fn flow(&mut self, dx: f64, dy: f64) {
@@ -857,6 +941,113 @@ mod tests {
                 assert!((f.cov[i][j] - f.cov[j][i]).abs() < 1e-12);
             }
         }
+    }
+
+    // ---- gravity and standing still (1.8.4) --------------------------------
+
+    use crate::gravity::tests::{specific_force, Noise, HZ};
+
+    /// The 1.8.3 board's gyro bias at rest, rad/s.
+    const BIAS: [f64; 3] = [0.021, -0.065, 0.004];
+
+    /// One IMU sample of a board tilted by `roll`, `pitch` (degrees),
+    /// accelerating by `acc` (level frame, m/s²) and turning at `wz` rad/s,
+    /// with the gyro's bias and a little noise.
+    fn imu_sample(n: &mut Noise, roll: f64, pitch: f64, acc: [f64; 2], wz: f64) -> Obs {
+        let f = specific_force(roll.to_radians(), pitch.to_radians(), acc, 9.81);
+        let g = [BIAS[0], BIAS[1], BIAS[2] + wz];
+        let v = |a: [f64; 3], amp: f64, n: &mut Noise| {
+            Vec3::new((a[0] + n.next(amp)) as f32, (a[1] + n.next(amp)) as f32, (a[2] + n.next(amp)) as f32)
+        };
+        Obs::Imu(Sample { ang_vel: v(g, 0.002, n), lin_acc: v(f, 0.02, n) })
+    }
+
+    /// Feed `secs` of samples at 416 Hz; returns the last estimate.
+    fn feed(f: &mut PoseFuser, n: &mut Noise, secs: f64, acc: [f64; 2]) -> FusedPose {
+        let mut out = f.estimate();
+        for _ in 0..(secs * HZ).round() as usize {
+            out = f.update(1.0 / HZ, imu_sample(n, 4.0, 2.0, acc, 0.0));
+        }
+        out
+    }
+
+    #[test]
+    fn a_tilted_board_at_rest_stays_put_for_a_minute() {
+        // What catalyst-demo does: only the IMU, never placed. Before 1.8.4
+        // this ran off at 0.39·t² metres (1400 m after a minute).
+        let mut f = PoseFuser::default();
+        let mut n = Noise::new(7);
+        let p = feed(&mut f, &mut n, 60.0, [0.0, 0.0]);
+        assert!(p.pose.x.hypot(p.pose.y) < 0.02, "drifted to {p:?}");
+        let (vx, vy, w) = f.velocity();
+        assert!(vx.hypot(vy) < 0.005 && w.abs() < 0.005, "v=({vx}, {vy}) ω={w}");
+        // The heading drifts only while the bias is being learnt (the
+        // unlearnt 0.004 rad/s would have been 13.8° in a minute).
+        assert!(p.pose.theta_deg.abs() < 1.0, "θ={}", p.pose.theta_deg);
+        let d = f.diagnostics();
+        assert!(d.still && d.zupt, "{d:?}");
+        assert!((d.tilt_deg[0] - 4.0).abs() < 0.2 && (d.tilt_deg[1] - 2.0).abs() < 0.2, "{d:?}");
+        for i in 0..3 {
+            assert!((d.gyro_bias[i] - BIAS[i]).abs() < 0.001, "{:?}", d.gyro_bias);
+        }
+        // Dead reckoning is never a fix.
+        assert!(!p.ok && !d.initialized);
+    }
+
+    #[test]
+    fn acceleration_on_a_tilted_board_still_integrates() {
+        let mut f = PoseFuser::default();
+        let mut n = Noise::new(11);
+        feed(&mut f, &mut n, 5.0, [0.0, 0.0]);
+        let (x0, y0) = (f.estimate().pose.x, f.estimate().pose.y);
+        // 1 m/s² forward for 1 s: 1 m/s, 0.5 m.
+        let p = feed(&mut f, &mut n, 1.0, [1.0, 0.0]);
+        let (vx, vy, _) = f.velocity();
+        assert!((vx - 1.0).abs() < 0.05 && vy.abs() < 0.05, "v=({vx}, {vy})");
+        assert!((p.pose.x - x0 - 0.5).abs() < 0.05 && (p.pose.y - y0).abs() < 0.03, "{p:?}");
+        // And the same back to a stop: 1 m in all, standing again.
+        feed(&mut f, &mut n, 1.0, [-1.0, 0.0]);
+        let p = feed(&mut f, &mut n, 2.0, [0.0, 0.0]);
+        assert!((p.pose.x - x0 - 1.0).abs() < 0.1 && (p.pose.y - y0).abs() < 0.05, "{p:?}");
+        assert!(f.velocity().0.abs() < 0.01);
+        // Sideways, too (left is +y).
+        let p0 = f.estimate().pose;
+        feed(&mut f, &mut n, 1.0, [0.0, 2.0]);
+        let (vx, vy, _) = f.velocity();
+        assert!(vx.abs() < 0.1 && (vy - 2.0).abs() < 0.1, "v=({vx}, {vy})");
+        assert!((f.estimate().pose.y - p0.y - 1.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn zero_velocity_update_engages_at_rest_and_releases_on_motion() {
+        let mut f = PoseFuser::default();
+        let mut n = Noise::new(3);
+        // Not before the quiet has held for 0.25 s.
+        feed(&mut f, &mut n, 0.2, [0.0, 0.0]);
+        assert!(!f.diagnostics().still);
+        feed(&mut f, &mut n, 0.1, [0.0, 0.0]);
+        assert!(f.diagnostics().still && f.diagnostics().zupt);
+        // The first sample of a push releases it.
+        f.update(1.0 / HZ, imu_sample(&mut n, 4.0, 2.0, [1.5, 0.0], 0.0));
+        assert!(!f.diagnostics().still && !f.diagnostics().zupt);
+        // So does turning, even without acceleration.
+        feed(&mut f, &mut n, 1.0, [0.0, 0.0]);
+        assert!(f.diagnostics().still);
+        f.update(1.0 / HZ, imu_sample(&mut n, 4.0, 2.0, [0.0, 0.0], 0.3));
+        assert!(!f.diagnostics().still);
+        // Back at rest it engages again.
+        feed(&mut f, &mut n, 0.5, [0.0, 0.0]);
+        assert!(f.diagnostics().zupt);
+        // While the flow sensor reports, flow owns the velocity: still, but
+        // no zero-velocity update.
+        f.update(1.0 / HZ, Obs::Flow { dx: 0.0, dy: 0.0 });
+        f.update(1.0 / HZ, imu_sample(&mut n, 4.0, 2.0, [0.0, 0.0], 0.0));
+        let d = f.diagnostics();
+        assert!(d.still && !d.zupt, "{d:?}");
+        // And it can be switched off.
+        let mut f = PoseFuser::new(MergeParams { zupt: false, ..MergeParams::default() });
+        feed(&mut f, &mut n, 1.0, [0.0, 0.0]);
+        assert!(f.diagnostics().still && !f.diagnostics().zupt);
     }
 
     #[test]
