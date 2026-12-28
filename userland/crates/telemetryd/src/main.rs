@@ -377,17 +377,20 @@ fn can_loop(iface: String, view: Arc<Mutex<Option<CanView>>>, alerts: SyncSender
                 reported = false;
                 eprintln!("telemetryd: watching {iface}");
                 if let Err(e) = watch_can(&sock, &view, &alerts) {
-                    eprintln!("telemetryd: {iface}: {e}; reopening in 5 s");
+                    eprintln!("telemetryd: {iface}: {e}; reopening in 1 s");
                 }
             }
             Err(e) if !reported => {
-                eprintln!("telemetryd: {iface}: {e}; retrying every 5 s");
+                eprintln!("telemetryd: {iface}: {e}; retrying every second");
                 reported = true;
             }
             Err(_) => {}
         }
         *lock(&view) = None;
-        std::thread::sleep(Duration::from_secs(5));
+        // Short: catalyst-can-probe takes the link down and up when it
+        // changes mode, which ends the watch; the page should show CAN again
+        // within a second, not five.
+        std::thread::sleep(Duration::from_secs(1));
     }
 }
 

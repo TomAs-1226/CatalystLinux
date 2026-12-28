@@ -106,6 +106,15 @@ impl Link {
         self.ip(&args)
     }
 
+    /// Whether the interface is administratively up (`IFF_UP` in its
+    /// sysfs flags). False when it cannot be read.
+    fn is_up(&self) -> bool {
+        fs::read_to_string(format!("/sys/class/net/{}/flags", self.iface))
+            .ok()
+            .and_then(|t| u32::from_str_radix(t.trim().trim_start_matches("0x"), 16).ok())
+            .is_some_and(|f| f & 1 != 0)
+    }
+
     fn down(&self) {
         let _ = self.set(&["down"]);
     }
@@ -205,6 +214,11 @@ fn run_auto(link: &Link, once: bool) -> ! {
     let mut prober = Prober::new(ProbeConfig::default()).expect("the auto candidates are not empty");
     let mut action = prober.start();
     let mut last_phase = None;
+    // The mode last set and still up. Setting a mode takes the link down and
+    // up again, which drops every socket on it (telemetryd, the sniffer):
+    // an unchanged mode, such as the idle listen on a silent bus, is left as
+    // it is.
+    let mut applied: Option<(CanMode, bool)> = None;
     log("auto: listening for the robot's CAN mode (listen-only; nothing is sent)");
     loop {
         action = match action {
@@ -217,7 +231,13 @@ fn run_auto(link: &Link, once: bool) -> ! {
                     last_phase = Some(phase);
                 }
                 link.write_state(phase, Some(mode), true);
-                match link.apply(mode, true) {
+                let set = if applied == Some((mode, true)) && link.is_up() {
+                    Ok(())
+                } else {
+                    applied = None;
+                    link.apply(mode, true).map(|()| applied = Some((mode, true)))
+                };
+                match set {
                     Ok(()) => prober.feed(&link.listen(ms)),
                     Err(e) => {
                         log(&format!("{mode}: {e}"));
@@ -228,6 +248,7 @@ fn run_auto(link: &Link, once: bool) -> ! {
             }
             Action::Commit { mode } => match link.apply(mode, false) {
                 Ok(()) => {
+                    applied = Some((mode, false));
                     log(&format!("found the robot's bus: {mode}"));
                     link.write_state(Phase::Found, Some(mode), false);
                     last_phase = Some(Phase::Found);
@@ -237,6 +258,7 @@ fn run_auto(link: &Link, once: bool) -> ! {
                     prober.committed()
                 }
                 Err(e) => {
+                    applied = None;
                     log(&format!("cannot set {mode}: {e}; probing again"));
                     sleep(Duration::from_secs(1));
                     prober.start()
