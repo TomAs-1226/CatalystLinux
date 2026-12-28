@@ -62,6 +62,8 @@ const CAN_RAW_FD_FRAMES: c_int = 5;
 
 const SOL_SOCKET: c_int = 1;
 const SO_RCVTIMEO: c_int = 20;
+/// `recvfrom` 的不阻塞标志（Linux 各架构同值）。
+const MSG_DONTWAIT: c_int = 0x40;
 
 /// 经典 CAN 帧的内核报文长度（`struct can_frame`）。
 const CAN_MTU: usize = 16;
@@ -278,6 +280,23 @@ impl CanSocket {
 
     /// 阻塞接收一帧（受 `set_recv_timeout` 影响）。
     pub fn recv(&self, frame: &mut CanFrame) -> io::Result<()> {
+        self.recv_flags(frame, 0)
+    }
+
+    /// 不阻塞地取一帧：有帧返回 `Ok(true)`，队列空返回 `Ok(false)`。
+    ///
+    /// 用 `MSG_DONTWAIT`，与 socket 的超时设置无关——`SO_RCVTIMEO` 设 0
+    /// 表示“永不超时”，设 1 µs 内核也会取整到一个 jiffy（几毫秒），都不能
+    /// 用来做轮询。`arc-run` 的板级后端每步调用它取收到的帧。
+    pub fn try_recv(&self, frame: &mut CanFrame) -> io::Result<bool> {
+        match self.recv_flags(frame, MSG_DONTWAIT) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::WouldBlock => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    fn recv_flags(&self, frame: &mut CanFrame, flags: c_int) -> io::Result<()> {
         let mut raw = CanFdFrame {
             can_id: 0,
             len: 0,
@@ -291,7 +310,7 @@ impl CanSocket {
                 self.fd,
                 &mut raw as *mut CanFdFrame as *mut c_void,
                 CANFD_MTU,
-                0,
+                flags,
                 ptr::null_mut(),
                 ptr::null_mut(),
             )

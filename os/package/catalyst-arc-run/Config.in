@@ -9,7 +9,11 @@ config BR2_PACKAGE_CATALYST_ARC_RUN
 	  bare script, checks it and runs it. Cross-built with cargo for
 	  the board.
 
-	  For now it runs a program on the crate's simulator
-	  (MockHardware): the crate has no board backend yet, so it
-	  checks and dry-runs programs on the Arc rather than driving
-	  CAN or GPIO.
+	  `arc-run run` drives the board: CAN through socketcan, the
+	  LSM6DS3TR-C through the st_lsm6dsx IIO driver, GPIO lines by
+	  name through the GPIO character device (uAPI v1), the status
+	  LED and the SARADC through sysfs. Unsigned programs and
+	  hardware the manifest does not declare are refused.
+	  `arc-run sim` still runs a program on the simulator, and
+	  catalyst-arc-run (rootfs overlay) starts
+	  /data/catalyst/autorun.arc at boot.

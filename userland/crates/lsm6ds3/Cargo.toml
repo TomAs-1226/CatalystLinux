@@ -1,0 +1,13 @@
+[package]
+name = "lsm6ds3"
+description = "The Catalyst Arc's ST LSM6DS3TR-C IMU through the kernel's st_lsm6dsx IIO driver: device discovery by name, SI-unit readings, sampling rate, the hardware-FIFO stream, a who-am-i diagnosis and the mounting rotation into the robot frame."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+# No third-party crates: sysfs is plain files, and the two ioctls the stream
+# and the spidev diagnosis need (poll, SPI_IOC_*) are raw libc FFI, as in
+# arc-can. Everything that parses or scales is pure and runs on any platform.
+
+[dependencies]
+imu-fusion.workspace = true

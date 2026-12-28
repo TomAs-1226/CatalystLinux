@@ -1,0 +1,75 @@
+#!/sbin/openrc-run
+# The robot program, from power on: /data/catalyst/autorun.arc, if there is
+# one, run on the board's hardware by `arc-run run` once CAN is up.
+#
+# The board's signature policy applies exactly as to a hand-started run:
+# a package with a .sig next to it (autorun.arc.sig) must verify against a
+# trusted key (/etc/catalyst/arc.pub, /data/catalyst/arc-keys/*.pub);
+# an unsigned package or bare script runs only when
+# /data/catalyst/arc-allow-unsigned exists; and the program may only touch
+# the hardware its manifest declares. All of that is checked first
+# (`arc-run check --board`), so a refused program is reported and not started.
+#
+# What it prints goes to the system log (`logread | grep arc-run`). It is
+# not restarted when it ends: a program that should run all match loops
+# itself (a label and `goto`).
+#
+# Install a program from a computer:
+#   scp blink.arc blink.arc.sig root@<arc>:/data/catalyst/autorun.arc{,.sig}
+# then `rc-service catalyst-arc-run restart` (or restart the board).
+#
+# Switch it off without deleting the program: touch /data/catalyst/autorun.off
+# (remove that file to switch it back on). `rc-service catalyst-arc-run stop`
+# stops a running program until the next boot.
+
+description="The robot program (/data/catalyst/autorun.arc)"
+command=/usr/bin/arc-run
+command_background=yes
+pidfile=/run/catalyst-arc-run.pid
+output_logger="logger -t arc-run"
+error_logger="logger -t arc-run -p user.err"
+
+DIR=${CATALYST_ARC_DIR:-/data/catalyst}
+PROG="$DIR/autorun.arc"
+OFF="$DIR/autorun.off"
+
+depend() {
+	need catalyst-early
+	after catalyst-late catalyst-can
+}
+
+# 0: start it; 1: nothing to run (off, or no program); 2: refused.
+autorun_args() {
+	if [ -e "$OFF" ]; then
+		einfo "The robot program is switched off ($OFF)"
+		return 1
+	fi
+	if [ ! -s "$PROG" ]; then
+		einfo "No robot program ($PROG)"
+		return 1
+	fi
+	if ! out=$("$command" check --board "$PROG" 2>&1); then
+		echo "$out" | logger -t arc-run -p user.err
+		eerror "$out"
+		eerror "$PROG was refused: not started"
+		return 2
+	fi
+	command_args="run $PROG"
+	return 0
+}
+
+# Nothing to run counts as started, as catalyst-ghostd does when it is off,
+# so a board without a program boots clean.
+start() {
+	autorun_args
+	case $? in
+	1) return 0 ;;
+	2) return 1 ;;
+	esac
+	default_start
+}
+
+stop() {
+	[ -e "$pidfile" ] || return 0
+	default_stop
+}

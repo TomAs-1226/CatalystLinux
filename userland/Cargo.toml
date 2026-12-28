@@ -20,6 +20,8 @@ members = [
     "crates/arc-can",
     "crates/catalyst-nt",
     "crates/imu-fusion",
+    # The board's LSM6DS3TR-C IMU through the kernel's IIO driver.
+    "crates/lsm6ds3",
     "crates/ghost-replay",
     "crates/neon-dsp",
     "crates/arc-runtime",
@@ -57,6 +59,7 @@ aap = { path = "crates/aap" }
 arc-can = { path = "crates/arc-can" }
 catalyst-nt = { path = "crates/catalyst-nt" }
 imu-fusion = { path = "crates/imu-fusion" }
+lsm6ds3 = { path = "crates/lsm6ds3" }
 flow-sensor = { path = "crates/flow-sensor" }
 ghost-replay = { path = "crates/ghost-replay" }
 neon-dsp = { path = "crates/neon-dsp" }

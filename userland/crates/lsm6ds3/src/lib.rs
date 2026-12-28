@@ -1,0 +1,44 @@
+//! # lsm6ds3
+//!
+//! The Catalyst Arc's IMU, an ST LSM6DS3TR-C on SPI1, through the kernel's
+//! st_lsm6dsx IIO driver. The driver makes two IIO devices,
+//! `lsm6ds3tr-c_accel` and `lsm6ds3tr-c_gyro`; they are found by their
+//! `name` file, never by `iio:deviceN` number (the order changes with probe
+//! order and with the ADC's driver).
+//!
+//! - [`Lsm6ds3::find`] finds the pair; [`Lsm6ds3::read_oneshot`] reads one
+//!   [`Reading`] through sysfs (`(raw + offset) * scale` into m/s² and
+//!   rad/s — slow on this driver, see there); [`Lsm6ds3::set_sampling_frequency`].
+//! - [`Stream`] (Linux) reads the chip's FIFO through `/dev/iio:deviceN`:
+//!   the way to read it continuously.
+//! - [`Mount`] rotates the chip's axes into the robot frame (x forward,
+//!   y left, z up), and [`Reading::to_sample`] / the stream produce
+//!   [`imu_fusion::Sample`], which `sensor_merge::Obs::Imu` takes as is.
+//! - [`whoami::check`] says whether the chip passed WHO_AM_I (the driver
+//!   binds only on 0x6A) and, if not, how far the chain got;
+//!   [`spidev`] reads the register raw for diagnosis — never while the
+//!   kernel driver owns the device.
+//!
+//! Parsing and scaling are pure functions, tested against made-up sysfs
+//! trees in a temporary directory; the hardware access is the thin rest.
+
+mod error;
+pub mod buffer;
+pub mod iio;
+pub mod imu;
+pub mod mount;
+pub mod scale;
+pub mod spidev;
+pub mod whoami;
+
+pub use buffer::{Pairer, ScanLayout, ScanType, TimedSample};
+#[cfg(target_os = "linux")]
+pub use buffer::Stream;
+pub use error::{Error, Result};
+pub use imu::{Lsm6ds3, Reading, PART};
+pub use mount::Mount;
+pub use whoami::{Diagnosis, WhoAmI, WHO_AM_I_LSM6DS3TR_C, WHO_AM_I_REG};
+
+/// The board's sysfs and device roots, for callers that do not override them.
+pub const SYS_ROOT: &str = "/sys";
+pub const DEV_ROOT: &str = "/dev";
