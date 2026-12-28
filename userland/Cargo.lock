@@ -490,6 +490,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "catalyst-nt-web"
+version = "0.1.0"
+dependencies = [
+ "catalyst-nt",
+ "rmpv",
+ "serde_json",
+ "tungstenite",
+]
+
+[[package]]
 name = "catalyst-orbits"
 version = "1.0.0"
 dependencies = [

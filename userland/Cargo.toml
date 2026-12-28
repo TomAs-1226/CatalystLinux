@@ -44,6 +44,8 @@ members = [
     "apps/arc-jobs",
     # catalyst-demo: benchmark + sensor fusion published to NetworkTables.
     "apps/demo",
+    # catalyst-nt-web: the Arc's own NT4 server, and the page that shows the demo.
+    "apps/nt-web",
 ]
 
 [workspace.package]

@@ -19,7 +19,8 @@ cd "$(dirname "$0")/../userland"
 
 P="-p catalyst-ghostd -p flow-sensor -p arc-can -p catalyst-nt -p imu-fusion -p lsm6ds3
    -p ghost-replay -p neon-dsp -p catalyst-arc-runtime -p m0-link -p sensor-merge
-   -p traj-smooth -p traj-replan -p recovery -p benchmark -p telemetryd -p arc-cpu -p arc-jobs -p catalyst-ledd -p catalyst-demo"
+   -p traj-smooth -p traj-replan -p recovery -p benchmark -p telemetryd -p arc-cpu -p arc-jobs -p catalyst-ledd -p catalyst-demo
+   -p catalyst-nt-web"
 LOG=${TMPDIR:-/tmp}/arc-crates
 for t in x86_64-unknown-linux-gnu armv7-unknown-linux-gnueabihf; do
 	echo "== $t"

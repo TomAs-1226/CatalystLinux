@@ -1,0 +1,14 @@
+config BR2_PACKAGE_CATALYST_NT_WEB
+	bool "catalyst-nt-web"
+	depends on BR2_PACKAGE_HOST_RUSTC_TARGET_ARCH_SUPPORTS
+	select BR2_PACKAGE_HOST_RUSTC
+	help
+	  nt-web (userland/apps/nt-web): the Arc's own NetworkTables 4.1
+	  server on TCP port 5810, which catalyst-demo (and AdvantageScope
+	  or OutlineViewer) connect to, and a page on TCP port 5806 that
+	  shows everything under /Catalyst/Demo live: benchmarks, the fused
+	  pose, velocity, health and the IMU. The page is compiled into the
+	  binary and loads nothing from the internet. Cross-built with cargo.
+
+	  The service catalyst-nt-web starts at boot; settings in
+	  /data/catalyst/nt-web.conf (see /etc/catalyst/nt-web.conf.example).

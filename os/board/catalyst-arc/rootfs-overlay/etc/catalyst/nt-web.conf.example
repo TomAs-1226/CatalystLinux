@@ -1,0 +1,30 @@
+# nt-web, the Arc's NetworkTables 4.1 server and demo page: what
+# catalyst-nt-web starts.
+#
+# It runs without this file, with the values below. To change them:
+#
+#   cp /etc/catalyst/nt-web.conf.example /data/catalyst/nt-web.conf
+#   vi /data/catalyst/nt-web.conf
+#   rc-service catalyst-nt-web restart
+#
+# It is read by /bin/sh: NAME=value, no spaces round the =. Values may hold
+# only letters, digits and . , : / + - _
+
+# no to leave it off (catalyst-demo then has nothing to publish to).
+ENABLED=yes
+
+# 0.0.0.0 listens on every interface; an address limits it to that one.
+BIND=0.0.0.0
+
+# NT4 clients connect to ws://<arc>:NT_PORT/nt/<name>. 5810 is NT4's own port,
+# where catalyst-demo publishes.
+NT_PORT=5810
+
+# The page is http://<arc>:WEB_PORT/ (5805 is telemetryd's).
+WEB_PORT=5806
+
+# The topics the page shows.
+PREFIX=/Catalyst/Demo/
+
+# Most pages open at once.
+MAX_WEB=4
