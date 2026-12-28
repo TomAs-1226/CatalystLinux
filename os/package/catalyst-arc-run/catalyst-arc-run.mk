@@ -28,11 +28,15 @@ define CATALYST_ARC_RUN_BUILD_CMDS
 endef
 
 # The crate's example program goes with it, to try on a fresh card:
-#   arc-run /usr/share/catalyst-arc/examples/imu_broadcast.arc
+#   arc-run sim /usr/share/catalyst-arc/examples/imu_broadcast.arc
+#   arc-run run --allow-unsigned /usr/share/catalyst-arc/examples/imu_broadcast.arc
+# and the board config's commented example (copy it to /data/catalyst/arc-board.conf).
 define CATALYST_ARC_RUN_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(CATALYST_ARC_RUN_RUST_DIR)/arc-run $(TARGET_DIR)/usr/bin/arc-run
 	$(INSTALL) -D -m 0644 $(@D)/crates/arc-runtime/examples/imu_broadcast.arc \
 		$(TARGET_DIR)/usr/share/catalyst-arc/examples/imu_broadcast.arc
+	$(INSTALL) -D -m 0644 $(@D)/crates/arc-runtime/examples/arc-board.conf.example \
+		$(TARGET_DIR)/etc/catalyst/arc-board.conf.example
 endef
 
 $(eval $(generic-package))

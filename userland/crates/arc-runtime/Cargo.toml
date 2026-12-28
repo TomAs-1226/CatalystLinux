@@ -16,3 +16,8 @@ path = "src/bin/arc-run.rs"
 # The .arc package reuses appkg's gzipped-tar archive and Ed25519 signature
 # code rather than rewriting it: same bytes, same keys.
 catalyst-appkg = { workspace = true }
+# The board backend: CAN (socketcan) and the LSM6DS3 IMU (IIO). Both build
+# and test on any Linux; the parts that touch devices are Linux-only.
+arc-can = { workspace = true }
+lsm6ds3 = { workspace = true }
+imu-fusion = { workspace = true }

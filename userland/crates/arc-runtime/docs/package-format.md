@@ -62,6 +62,16 @@ sha256 <64位十六进制>
   （镜像 `/etc/catalyst/arc.pub` + 用户添加 `/data/catalyst/arc-keys/*.pub`），
   通过 `arc_runtime::trusted_keys` 读取。
 
+## 板上的签名与权限策略
+
+签名以**分离文件**存放：包 `blink.arc` 的签名是同目录的 `blink.arc.sig`（一行十六进制，
+`arc-run sign blink.arc --seed seed.hex` 生成；签的是这份包的原始字节）。`arc-run run` /
+开机自动运行（`catalyst-arc-run`）按 `arc_runtime::trust::admit` 决定：
+
+- 有 `.sig` 且受信公钥验证通过 → 运行；有 `.sig` 但验证失败 → 永不运行（允许未签名也不行）。
+- 无 `.sig` 的包、裸脚本 → 仅当 `--allow-unsigned` 或存在 `/data/catalyst/arc-allow-unsigned`。
+- 程序用到清单 `hardware =` 没声明的硬件 → 启动前拒绝，列出每一行；运行时 `Gated` 再拦一次。
+
 ## API（`arc_runtime::pkg`）
 
 ```rust

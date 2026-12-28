@@ -1,0 +1,35 @@
+# The Catalyst Arc's board config for `arc-run run` (and the autorun
+# service): which devices the .arc channels map to. Copy this to
+# /data/catalyst/arc-board.conf and uncomment what differs on your robot;
+# every key left out keeps the default shown. An unknown key is an error.
+
+# The CAN interface (catalyst-can brings can0 up at boot).
+#can = can0
+
+# The IMU (LSM6DS3TR-C). off: imu.*, accel.* and the `collision` event
+# are errors.
+#imu = on
+# The IIO name prefix; by default any lsm6ds* part.
+#imu.part = lsm6ds3tr-c
+# How the board sits on the robot: for each robot axis (x forward, y left,
+# z up), the chip axis it is, with a sign. x,y,z: square. -y,x,z: turned
+# 90° counter-clockwise. x,-y,-z: upside down. Mirror images are refused.
+#imu.mount = x,y,z
+# Output data rate, Hz (the next one the chip offers at or above this).
+#imu.rate = 208
+# Gyro bias: averaged over the first N ms if the robot is still then.
+#imu.bias_ms = 1000
+# Planar acceleration that raises `collision`, m/s².
+#collision = 18
+
+# din.N: an input line, by its GPIO name (gpioinfo). Default DI1..DI8.
+#din.0 = DI1
+# gpio.N: an output line. None by default: the DI ports are inputs behind
+# a 74LVC245 and cannot be driven.
+#gpio.0 = SOME_LINE
+
+# led.N: /sys/class/leds/<name>; `none` unmaps. led.0 is the status LED.
+#led.0 = red:status
+
+# The SARADC's IIO name; by default the one named *.adc.
+#adc = ff4e8000.adc

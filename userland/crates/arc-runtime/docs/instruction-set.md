@@ -87,6 +87,9 @@ emit 事件                    # 从脚本内触发事件
 
 内置事件：`collision`（碰撞/敲击检测）、`can`（收到 CAN 帧）、`start`（程序启动后）。
 板上硬件层通过 `Hardware::poll_events()` 主动上报事件；脚本用 `emit` 自己触发。
+在真实板子上（`arc-run run`）：`collision` 是机器人平面加速度超过阈值（默认 18 m/s²，0.25 s 内只报一次），
+`can` 表示上一步以来收到过帧（多帧合并成一个事件，`can.id`/`can.data` 是最新一帧）；
+每步最多派发一个板级事件。脚本要用这些事件，清单须声明对应权限（`can` 要 `can`，`collision` 要 `imu`）。
 
 ## 日志与记录（写 SD）
 

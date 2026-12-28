@@ -21,7 +21,8 @@ src/
   heartbeat.rs  roboRIO / Systemcore Universal Heartbeat 解码
   sniff.rs      被动总线监听：解码、过滤、统计、负载、告警
   candump.rs    candump 日志格式读写（可回放进 sniffer）
-  socketcan.rs  socketcan 收发封装（canfd_frame）
+  socketcan.rs  socketcan 收发封装（canfd_frame）；recv 阻塞（受 set_recv_timeout 限时），
+                try_recv 用 MSG_DONTWAIT 不阻塞地取一帧（arc-run 板级后端每步轮询用它）
 examples/
   sniff.rs      监听 can0：逐帧打印或每秒刷新的设备表，可写 candump 日志
 ```

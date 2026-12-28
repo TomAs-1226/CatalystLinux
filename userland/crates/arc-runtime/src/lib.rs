@@ -13,19 +13,30 @@
 //! The quick tour: [`Program::parse`] reads a script, [`Engine::new`] runs it
 //! on a [`Hardware`] (use [`MockHardware`] on a PC), and [`ArcPackage::load`] /
 //! [`ArcPackage::pack`] handle the package format.
+//!
+//! On the board, `board::BoardHardware` (Linux) is the real [`Hardware`]:
+//! CAN through `arc-can`, the IMU through `lsm6ds3`, GPIO through the
+//! kernel's character device. [`trust::admit`] decides whether a program may
+//! run there (signature policy) and [`perm`] holds it to the hardware its
+//! manifest declares, before it starts ([`perm::check_program`]) and while
+//! it runs ([`Gated`]).
 
+pub mod board;
 mod channel;
 mod datalog;
 mod engine;
 mod instr;
 mod lex;
+pub mod perm;
 mod pkg;
 mod program;
+pub mod trust;
 mod value;
 
 pub use channel::{Channel, Hardware, LogLevel, MockHardware};
 pub use engine::{Engine, Step};
 pub use instr::{Arg, Cmp, Instr};
+pub use perm::Gated;
 pub use pkg::{trusted_keys, ArcManifest, ArcPackage, HardwarePerm, statement};
 pub use program::Program;
 pub use value::Value;

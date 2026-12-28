@@ -9,6 +9,9 @@
 #  2. catalyst-status, against a made-up /proc, /sys and `ip` output.
 #  3. catalyst-can-set refuses rates that are not numbers.
 #  4. catalyst-ghostd: off by default, and `ghostd run`'s arguments from its config.
+#  5. catalyst-arc-run: nothing to run is a clean boot, autorun.off switches it
+#     off, a program `arc-run check --board` refuses is not started, and an
+#     admitted one starts as `arc-run run /data/catalyst/autorun.arc`.
 # (arc-run, the .arc runtime, is userland/crates/arc-runtime: `cargo test`.)
 set -eu
 
@@ -30,7 +33,7 @@ ok "every script parses"
 if command -v shellcheck >/dev/null 2>&1; then
 	# openrc-run scripts are sh with a few names defined by OpenRC.
 	if shellcheck -s sh -S error "$OV"/etc/init.d/catalyst-can "$OV"/usr/sbin/catalyst-can-set \
-		"$OV"/usr/bin/catalyst-status "$OV"/etc/init.d/catalyst-ghostd; then
+		"$OV"/usr/bin/catalyst-status "$OV"/etc/init.d/catalyst-ghostd "$OV"/etc/init.d/catalyst-arc-run; then
 		ok "shellcheck (errors) on the 1.7.0 scripts"
 	else
 		bad "shellcheck"
@@ -135,6 +138,41 @@ printf 'ENABLED=yes\n' >"$T/half.conf"
 if ghost "$T/half.conf" | grep -q '^error: .*needs RIO'; then ok "ghostd refuses a config without RIO"; else bad "ghostd refuses a config without RIO"; fi
 printf 'ENABLED=yes\nRIO=10.0.0.2\nNAME=x\n' >"$T/nodeploy.conf"
 if ghost "$T/nodeploy.conf" | grep -q '^error: .*NAME needs DEPLOY'; then ok "ghostd refuses NAME without DEPLOY"; else bad "ghostd refuses NAME without DEPLOY"; fi
+
+# --- 5. catalyst-arc-run: the robot program at power on ---
+autorun() {
+	# OpenRC's helpers stood in for, and arc-run by a stub whose `check`
+	# passes or fails as $STUB_CHECK says.
+	CATALYST_ARC_DIR="$1" STUB_CHECK="$2" sh -c '
+		einfo() { echo "info: $*"; }; eerror() { echo "error: $*"; }
+		logger() { cat >/dev/null; }
+		default_start() { echo "run: $command $command_args"; }
+		. "$0"
+		command="$STUB"
+		start' "$OV/etc/init.d/catalyst-arc-run"
+}
+STUB="$T/arc-run"
+printf '#!/bin/sh
+[ "$1 $2" = "check --board" ] || exit 9
+[ "$STUB_CHECK" = ok ] && exit 0
+echo "refused: unsigned"; exit 1
+' >"$STUB"
+chmod +x "$STUB"
+export STUB
+A="$T/autorun"
+mkdir -p "$A"
+if autorun "$A" ok | grep -q '^info: No robot program'; then ok "autorun: no program, clean boot"; else bad "autorun: no program"; fi
+echo x >"$A/autorun.arc"
+if [ "$(autorun "$A" ok)" = "run: $STUB run $A/autorun.arc" ]; then ok "autorun: starts arc-run run"; else bad "autorun: starts"; autorun "$A" ok; fi
+if out=$(autorun "$A" no); then bad "autorun: a refused program should fail to start"; else
+	if echo "$out" | grep -q 'refused: unsigned' && ! echo "$out" | grep -q '^run:'; then
+		ok "autorun: a refused program is reported, not started"
+	else
+		bad "autorun: refused"; echo "$out"
+	fi
+fi
+touch "$A/autorun.off"
+if autorun "$A" ok | grep -q '^info: The robot program is switched off'; then ok "autorun: autorun.off"; else bad "autorun: autorun.off"; fi
 
 echo
 if [ "$fail" -eq 0 ]; then echo "test-arc: all passed"; else echo "test-arc: $fail failed"; exit 1; fi
