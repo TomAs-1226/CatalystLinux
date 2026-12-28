@@ -116,6 +116,25 @@ pub struct Inputs {
     /// Flow-sensor travel this cycle, metres in the robot's frame, already
     /// rotation-compensated.
     pub flow: Option<(f32, f32)>,
+    /// The Arc's own IMU this cycle, robot frame (see [`imu_cycle`]).
+    pub imu: Option<imu_fusion::Sample>,
+}
+
+/// Fold one cycle's IMU samples into one: the gyro averaged, and the
+/// accelerometer sample with the largest planar acceleration, so a jolt
+/// between two cycles is not averaged away before `recovery` sees it.
+pub fn imu_cycle(samples: &[imu_fusion::Sample]) -> Option<imu_fusion::Sample> {
+    let first = samples.first()?;
+    let n = samples.len() as f32;
+    let mut w = imu_fusion::Vec3::new(0.0, 0.0, 0.0);
+    let mut peak = first.lin_acc;
+    for s in samples {
+        w = imu_fusion::Vec3::new(w.x + s.ang_vel.x / n, w.y + s.ang_vel.y / n, w.z + s.ang_vel.z / n);
+        if s.lin_acc.x.hypot(s.lin_acc.y) > peak.x.hypot(peak.y) {
+            peak = s.lin_acc;
+        }
+    }
+    Some(imu_fusion::Sample { ang_vel: w, lin_acc: peak })
 }
 
 /// One cycle's outputs.
@@ -175,6 +194,9 @@ impl Tracker {
             // The cycle's time passes once, on its first observation.
             f.update(if std::mem::take(&mut first) { dt } else { 0.0 }, o);
         };
+        if let Some(s) = inp.imu {
+            step(&mut self.fuser, Obs::Imu(s));
+        }
         if let Some((dx, dy)) = inp.flow {
             step(&mut self.fuser, Obs::Flow { dx, dy });
         }
@@ -338,7 +360,7 @@ mod tests {
         // Vision places it at the start of the path; the gyro's zero is 90°
         // off the field's, and ghostd learns that.
         let start = Pose2 { x: 0.0, y: 0.0, theta_deg: 0.0 };
-        g.cycle(0.02, &Inputs { vision: Some(start), flow: Some((0.0, 0.0)), yaw_deg: Some(90.0) });
+        g.cycle(0.02, &Inputs { vision: Some(start), flow: Some((0.0, 0.0)), yaw_deg: Some(90.0), imu: None });
         let mut out = g.cycle(0.02, &Inputs { yaw_deg: Some(90.0), flow: Some((0.0, 0.0)), ..Default::default() });
         assert!(out.decision.pose.ok);
         assert!(out.decision.pose.pose.theta_deg.abs() < 1.0, "{:?}", out.decision.pose);
@@ -425,7 +447,7 @@ mod tests {
         assert_eq!((h[0], h[1]), (1.0, 0.0), "no fix yet: {h:?}");
 
         let at = Pose2 { x: 3.0, y: 2.0, theta_deg: 30.0 };
-        t.fuse(0.02, &Inputs { vision: Some(at), flow: Some((0.0, 0.0)), yaw_deg: Some(45.0) });
+        t.fuse(0.02, &Inputs { vision: Some(at), flow: Some((0.0, 0.0)), yaw_deg: Some(45.0), imu: None });
         let mut f = t.fuse(0.02, &Inputs { flow: Some((0.0, 0.0)), yaw_deg: Some(45.0), ..Default::default() });
         // Then 1 m forward on the flow sensor, heading held by the gyro.
         for _ in 0..50 {
@@ -437,5 +459,38 @@ mod tests {
         let h = health(52, &f);
         assert_eq!((h[0], h[1]), (52.0, 1.0), "{h:?}");
         assert!(h[2] > 0.0 && h[2] < 0.5 && h[3] < 5.0, "{h:?}");
+    }
+
+    #[test]
+    fn a_cycles_imu_samples_keep_the_jolt_and_average_the_gyro() {
+        use imu_fusion::{Sample, Vec3};
+        assert!(imu_cycle(&[]).is_none());
+        let quiet = Sample { ang_vel: Vec3::new(0.0, 0.0, 1.0), lin_acc: Vec3::new(0.5, 0.0, 9.8) };
+        let jolt = Sample { ang_vel: Vec3::new(0.0, 0.0, 3.0), lin_acc: Vec3::new(0.0, -30.0, 9.8) };
+        let s = imu_cycle(&[quiet, jolt, quiet, quiet]).unwrap();
+        assert!((s.ang_vel.z - 1.5).abs() < 1e-6);
+        assert_eq!(s.lin_acc.y, -30.0);
+    }
+
+    #[test]
+    fn the_arcs_own_imu_alone_sees_a_hit() {
+        use imu_fusion::{Sample, Vec3};
+        // Following, with no shove on NetworkTables at all: only the Arc's
+        // accelerometer can tell recovery the robot was hit.
+        let (path, _, _) = rebuild_samples(&recording(), &RebuildOptions::default());
+        let mut g = LiveGhost::new(path, MergeParams::default(), RecoveryParams::default());
+        let still = Sample { ang_vel: Vec3::new(0.0, 0.0, 0.0), lin_acc: Vec3::new(0.0, 0.0, 9.8) };
+        let start = Pose2 { x: 0.0, y: 0.0, theta_deg: 0.0 };
+        let mut saw_hit = false;
+        for i in 0..40 {
+            let hit = i == 20;
+            let imu = if hit { Sample { lin_acc: Vec3::new(0.0, 35.0, 9.8), ..still } } else { still };
+            let inp = Inputs { imu: Some(imu), vision: (i % 5 == 0).then_some(start), yaw_deg: Some(0.0), ..Default::default() };
+            let out = g.cycle(0.02, &inp);
+            if i > 20 {
+                saw_hit |= out.decision.state != RebuildState::Follow;
+            }
+        }
+        assert!(saw_hit, "a 35 m/s² jolt from the Arc's IMU should leave FOLLOW");
     }
 }

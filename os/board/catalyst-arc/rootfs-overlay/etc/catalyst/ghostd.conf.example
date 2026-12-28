@@ -42,5 +42,14 @@ FLOW_MIRROR=no
 FLOW_OFFSET=0.0,0.0
 FLOW_SIGN=+1
 
+# The Arc's own LSM6DS3: its gyro joins the pose, and its accelerometer is what
+# tells recovery the robot was hit. IMU is how the Arc sits on the robot: robot
+# x (forward), y (left), z (up) as chip axes, e.g. x,y,z when the board's x
+# arrow points forward and it lies flat, -y,x,z when turned a quarter left.
+# Leave empty to go without. If the IMU is missing or another program (an
+# autorun .arc that uses imu) holds it, ghostd warns and carries on.
+IMU=x,y,z
+IMU_HZ=208
+
 # Anything else for `ghostd run`, e.g. --hz 50 or --vision-topic <topic>.
 EXTRA=

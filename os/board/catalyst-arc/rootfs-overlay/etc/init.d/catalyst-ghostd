@@ -52,6 +52,10 @@ ghost_args() {
 		[ -n "$FLOW_OFFSET" ] && command_args="$command_args --flow-offset $FLOW_OFFSET"
 		[ -n "$FLOW_SIGN" ] && command_args="$command_args --flow-sign $FLOW_SIGN"
 	fi
+	if [ -n "$IMU" ]; then
+		command_args="$command_args --imu $IMU"
+		[ -n "$IMU_HZ" ] && command_args="$command_args --imu-hz $IMU_HZ"
+	fi
 	[ -n "$EXTRA" ] && command_args="$command_args $EXTRA"
 	return 0
 }

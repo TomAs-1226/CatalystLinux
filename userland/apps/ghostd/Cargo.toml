@@ -18,6 +18,6 @@ recovery.workspace = true
 catalyst-nt.workspace = true
 nt4.workspace = true
 flow-sensor = { path = "../../crates/flow-sensor" }
-
-[dev-dependencies]
 imu-fusion.workspace = true
+lsm6ds3.workspace = true
+

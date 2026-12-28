@@ -8,7 +8,7 @@
 use std::time::{Duration, Instant};
 
 use catalyst_ghostd::calibrate::{fit_mount, fit_spin, FlowCalibration, FlowMount, SpinFrame};
-use catalyst_ghostd::{health, parse_obstacles, rebuild_ghost, Inputs, LiveGhost, Pose2, RebuildOptions, Tracker};
+use catalyst_ghostd::{health, imu_cycle, parse_obstacles, rebuild_ghost, Inputs, LiveGhost, Pose2, RebuildOptions, Tracker};
 use recovery::landing::GhostTopics;
 use recovery::RecoveryParams;
 use sensor_merge::MergeParams;
@@ -38,6 +38,10 @@ ghostd — Catalyst Ghost on the Arc
         --flow-offset <x,y>   sensor offset from the centre of rotation, metres
         --flow-sign <+1|-1>   reverse the gyro rate for compensation (default +1)
                               All five come from `ghostd calibrate`.
+        --imu <mount>         read the Arc's own LSM6DS3 and fuse it (its gyro, and
+                              its accelerometer for hits). <mount> maps robot
+                              x,y,z to chip axes, e.g. x,y,z or -y,x,z
+        --imu-hz <n>          IMU sample rate (default 208)
         --hz <n>              loop rate (default 50)
 
   ghostd calibrate --flow <spidev> --rio <address> [--push-metres 1.5] [--strafe-metres 1.0]
@@ -168,6 +172,7 @@ fn run(args: &[String]) -> Result<(), String> {
     let mut tracker = Tracker::new(MergeParams::default());
 
     let mut flow = flow_sensor_from(&o)?;
+    let imu = imu_from(&o)?;
 
     let nt_in = nt4::Client::connect_with(rio, "ghostd", &[&yaw_topic, &vision_topic], &[&vision_topic]);
     let mut nt_out = None;
@@ -188,6 +193,10 @@ fn run(args: &[String]) -> Result<(), String> {
                 inp.vision = Some(Pose2 { x: v[0], y: v[1], theta_deg: v[2].to_degrees() });
                 last_vision = Some(v);
             }
+        }
+        if let Some(rx) = imu.as_ref() {
+            let batch: Vec<_> = rx.try_iter().collect();
+            inp.imu = imu_cycle(&batch);
         }
         if let Some(f) = flow.as_mut() {
             let fuser = live.as_ref().map_or(tracker.fuser(), |(g, _)| g.fuser());
@@ -327,6 +336,58 @@ fn open_flow(path: &str, cal: FlowCalibration) -> Result<Flow, String> {
         let _ = (path, cal);
         Err("--flow needs Linux spidev".into())
     }
+}
+
+/// The Arc's own IMU, when `--imu <mount>` is given: a thread streams the
+/// hardware FIFO and hands robot-frame samples over a channel. If the stream
+/// fails (another program holds the IMU, a driver problem), ghostd says so and
+/// carries on without it rather than stopping the pose.
+fn imu_from(o: &Opts) -> Result<Option<std::sync::mpsc::Receiver<imu_fusion::Sample>>, String> {
+    let Some(mount) = o.get("imu") else { return Ok(None) };
+    let mount = lsm6ds3::Mount::parse(mount).map_err(|e| format!("--imu {mount:?}: {e}"))?;
+    let hz = o.num("imu-hz", 208.0)?;
+    // A bad option is an error; an IMU that will not open is only a warning,
+    // so a board whose IMU is missing or busy still serves its pose.
+    match open_imu(mount, hz) {
+        Ok(rx) => Ok(Some(rx)),
+        Err(e) => {
+            eprintln!("ghostd: {e}; carrying on without the Arc's IMU");
+            Ok(None)
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn open_imu(mount: lsm6ds3::Mount, hz: f64) -> Result<std::sync::mpsc::Receiver<imu_fusion::Sample>, String> {
+    use std::path::Path;
+    let mut imu = lsm6ds3::Lsm6ds3::find(Path::new("/sys")).map_err(|e| format!("--imu: {e}"))?;
+    imu.mount = mount;
+    let rate = imu.set_sampling_frequency(hz).map_err(|e| format!("--imu-hz: {e}"))?;
+    let mut stream = lsm6ds3::Stream::open(&imu, Path::new("/dev")).map_err(|e| format!("--imu: {e}"))?;
+    let (tx, rx) = std::sync::mpsc::sync_channel(1024);
+    eprintln!("ghostd: Arc IMU at {:.0} Hz", rate.1);
+    std::thread::spawn(move || loop {
+        match stream.read(Duration::from_millis(100)) {
+            Ok(batch) => {
+                for t in batch {
+                    // A full channel (ghostd stalled) drops samples; a closed one ends the thread.
+                    if let Err(std::sync::mpsc::TrySendError::Disconnected(_)) = tx.try_send(t.sample) {
+                        return;
+                    }
+                }
+            }
+            Err(e) => {
+                eprintln!("ghostd: Arc IMU stopped: {e}; carrying on without it");
+                return;
+            }
+        }
+    });
+    Ok(rx)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn open_imu(_: lsm6ds3::Mount, _: f64) -> Result<std::sync::mpsc::Receiver<imu_fusion::Sample>, String> {
+    Err("--imu needs Linux IIO".into())
 }
 
 fn flow_sensor_from(o: &Opts) -> Result<Option<Flow>, String> {

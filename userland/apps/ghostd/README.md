@@ -118,3 +118,14 @@ sees it), and must still finish the path within 15 cm.
 - The Arc's own LSM6DS3 pair is not read yet (no driver crate); hit detection
   through the IMU needs it. Until then a hit shows up as rejected tags, which
   `recovery` also handles.
+
+## The Arc's own IMU (`--imu`)
+
+`ghostd run --imu <mount>` streams the Arc's LSM6DS3 (the `lsm6ds3` crate, hardware FIFO, 208 Hz by
+default) and feeds it to the pose filter each cycle: the gyro averaged over the cycle, and the
+accelerometer sample with the largest planar acceleration, so a hit between two cycles reaches
+`recovery` instead of being averaged away. Without it, hit detection on the board has no
+accelerometer. `<mount>` maps robot x, y, z to chip axes (`x,y,z`, `-y,x,z`, ...; mirror images are
+refused). If the IMU is missing (no driver, who-am-i failing) or another program holds it (an autorun
+`.arc` that uses `imu`), ghostd warns once and carries on without it. Set in the config as `IMU=` and
+`IMU_HZ=`; the shipped example has `IMU=x,y,z`.

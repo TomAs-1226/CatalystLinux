@@ -420,6 +420,7 @@ dependencies = [
  "flow-sensor",
  "ghost-replay",
  "imu-fusion",
+ "lsm6ds3",
  "nt4",
  "recovery",
  "sensor-merge",
