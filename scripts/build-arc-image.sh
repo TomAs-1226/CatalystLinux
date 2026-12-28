@@ -76,6 +76,17 @@ chmod +x "$BUILD/os/board/catalyst-arc/"*.sh
 BR=(make -C "$BUILD/buildroot-$BUILDROOT_VERSION" O="$OUTPUT" BR2_EXTERNAL="$BUILD/os")
 "${BR[@]}" catalyst_arc_defconfig
 
+# Buildroot builds a local package once and never looks at its source again,
+# so after the copy above a reused build directory would ship the previous
+# build's binaries. Clean every package built from this checkout so each
+# image is built from the source it claims (1.8.2's first build shipped
+# 1.8.1's catalyst-demo this way).
+for pkg in "$BUILD"/os/package/catalyst-*/; do
+	name=$(basename "$pkg")
+	grep -q '_SITE_METHOD = local' "$pkg$name.mk" 2>/dev/null || continue
+	"${BR[@]}" "$name-dirclean"
+done
+
 # The device tree first, against the kernel's own sources: a mistake in it
 # shows in a minute rather than after the whole build.
 "${BR[@]}" host-dtc linux-patch
