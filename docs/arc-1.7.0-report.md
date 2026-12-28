@@ -177,3 +177,67 @@ C 版 `/usr/bin/arc` 不存在；`/etc/runlevels/default` 有 `catalyst-can`、`
 | `bbf91a5` | cargo 不用 `--locked` |
 | `69aadca` | USB 网卡驱动真正进内核 |
 | （本文件） | `docs/arc-1.7.0-report.md` |
+
+## DeepSeek dashboard commit review (2026-12-28)
+
+审查对象：`2f4db2a` "dashboard: telemetry backend, benchmark suite, M0 link, and a live web dashboard"
+（`telemetryd`、`benchmark`、`m0-link`、`web/dashboard/`、两份文档）。作者注明没有在本地编译。
+结论：三个 crate 都编译不过；编译过之后还有不少真问题，下面按 crate 列出。全部已修，
+并在 x86 与 armv7 (qemu) 上跑过测试、clippy `-D warnings` 干净。都还**没上板**。
+
+### m0-link
+
+- 编译错误：`imu_hz: 1000` 等字面量超出 `u8`。`StartAcq.imu_hz`、`Telemetry.imu_hz/enc_hz` 改为 `u16`（`IMU_OFF = 0xFFFF`），设计文档的字节表同步改。
+- M0 发来的 ACK (0x85) 和 A7 的 ACK 被解成同一个 `Msg::Ack`，再编码就变了类型：加 `Msg::AckM0`，往返逐字节一致。
+- `recv()` 是忙等循环（吃满一个 A7 核）：换成 `recv_timeout(timeout, poll)`，空闲时 sleep。
+- `next_imu()` 遇到非 IMU 帧就返回 `None`，后面排着的 IMU 帧要等下一轮：改为跳过并在文档里写明丢弃。
+- `t_m0_s()` 用 `f32`，几分钟后就只剩毫秒级精度：改 `f64`，并加跨 32 位微秒回绕的 `dt_since()`。
+- 设计文档的用法例子把绝对时间当 `dt` 传给融合器、调用不存在的 `PoseFuser::default()`：已改。
+- 加了：CRC-16/CCITT-FALSE 的标准校验值 `0x29B1`、两个手算的黄金帧、单比特翻转必被发现、乱数据不 panic、长度不符报错、通道静默时 `recv_timeout` 按时返回。
+- 板上：没有 M0 固件，crate 只有协议编解码、不做 I/O、不碰 `rockchip_amp`；telemetryd 只看 `/dev/rpmsgN` 在不在，在 `hello.m0_present` 里如实报 `false`。
+
+### benchmark
+
+- **AF_ALG 用错**：操作方向用 `setsockopt(ALG_SET_OP)` 设（内核不支持，必失败），失败后直接 `write`，而默认方向是解密；1 MiB 一次写进去会超过 socket 缓冲、读写互等卡死。改为 `sendmsg` 带 `ALG_SET_OP` 控制消息、16 KiB 分块、收发 2 s 超时，计时前先过 FIPS-197 C.3 已知答案。
+- **"硬件 AES" 名不副实**：原来只要 AF_ALG 能用就叫 `aes_hw`/"crypto-v4"，而内核选中的可能是 `aes-generic` 等软件实现。现在读 `/proc/crypto`，按驱动名区分 `aes_hw` 和 `aes_kernel_sw`，驱动名写进 note。RK3506 的 A7 没有 ARMv8 AES 指令，用户态"硬件 AES"只可能是这条路。
+- **"NEON FMA"**：4 条依赖链受延迟限制，测不到吞吐；没编译 NEON 时也叫 `neon_fma_gflops`。改为 8 条独立链，C 侧只在 `__ARM_NEON && __ARM_FEATURE_FMA` 下走 NEON，否则结果叫 `fma_gflops_scalar`；测试在 armv7 上断言 NEON 确实编译进去了。
+- **`neon_dsp` / "1024-tap"**：实际是 8 级 biquad 级联、标量 C（IIR 无法按样本并行）。改名 `dsp_biquad`，note 照实写。
+- `memcpy` 的目标从不被读取，可能被当死存储删掉：两侧 `black_box`。缓冲 2×16 MiB 对 128 MB 的板子太多：改 2×4 MiB（仍远大于 L2）。
+- README 的"预期数值范围"是估算不是实测，删除；改成"还没在板上跑过"。
+- 新增命令行 `catalyst-bench [--json] [选择]`。
+
+### telemetryd
+
+- 编译错误三处（`String` 上 `.filter`、含 `String` 的结构体 derive `Copy`、`tungstenite::accept` 当元组解构）。
+- **CAN 读取永远阻塞**：`set_recv_timeout(ZERO)` 在 Linux 上是"不超时"，没帧时整条采样循环（含 IMU）停住。CAN 现在单独线程、100 ms 超时、接口不在时每 5 s 重开。
+- **IMU 永远不在**：代码在一个 IIO 设备里找 accel 和 gyro，而 st_lsm6dsx 把它们分成 `<名>_accel`、`<名>_gyro` 两个设备；温度通道必需（该驱动通常没有），读不到就整帧作废；温度 offset 被忽略。重写为 `sysfs.rs`：按名字配对、每轴或共享的 scale/offset、温度可空、连续 5 s 读不到就放下并每 10 s 重找。
+- **资源无上限**：每个客户端一个无界队列（慢客户端会吃光内存）、线程数无上限、握手和写没有超时、tungstenite 默认消息上限 64 MiB。现为有界队列（满则丢帧）、最多 4 个连接、4 KiB 消息上限、头部 8 KiB、读写超时。
+- **任何人都能启动 benchmark**（占满 3 核，比赛中会和 ghostd 抢 CPU），且可并发多次：默认关，`TELEMETRYD_BENCH=1` 打开，同时只跑一个。
+- `hello` 里 `neon`、`m0_present` 写死为 `true`，`ip` 是 `0.0.0.0`，版本号写死，`uptime` 只在启动时读一次：都改成实际读取。
+- `Instant::now() - 60s` 在开机一分钟内 panic；过热告警每秒刷一次（改为 85 °C 报、80 °C 解除）；`/proc/stat` 的 guest 被重复计入且可能下溢。
+- 光流：PMW3901 的运动计数读了就清零，telemetryd 和 ghostd 同时读会互相抢数据。默认不读，配置里写明。
+- 网页需要另外的 web 服务器：现在 telemetryd 自己在同一端口提供 `/`（页面编译进二进制）。端口从 8081 改为 5805（FRC 场地留给队伍的 5800–5810）。
+- 删除了没验证过的 `nt` feature（及对 `catalyst-nt` 的依赖）。
+
+### 仪表盘网页
+
+- 从 CDN 加载 Chart.js：机器人网络没有外网时整页不工作。改为自己在 `<canvas>` 上画，零外部资源（测试会检查）。
+- 板上数据用 `innerHTML` 拼进页面（CAN 设备名、告警文字都来自总线/后端）：XSS。全部改为 `textContent`，测试禁止 `innerHTML` 等 API；响应带 CSP，只允许连回本机。
+- 连不上时**自动切到伪造的模拟数据**（含伪造的 benchmark 成绩），且不再重连：现在只有用户点按钮或 `?sim` 才进模拟模式，页面顶部黄条标明；断线 3 s 后自动重连；5 s 收不到帧判断线（契约原本就这么要求）。
+- 字段与契约对齐（测试逐一检查网页用到契约的每个字段）；`null` 显示 `--`；benchmark 按钮在 `bench_enabled: false` 时不可点。
+- 网页移到 `userland/crates/telemetryd/dashboard/index.html`。
+
+### 进镜像
+
+- 新包 `os/package/catalyst-telemetryd`（`telemetryd` 与 `catalyst-bench`，`--locked`），已在 `os/Config.in` 与 `catalyst_arc_defconfig` 里登记。
+- 服务 `catalyst-telemetryd`：**默认开**（只读、不发 CAN、无密钥），`nice 10` 低于 ghostd，`supervise-daemon` 挂了 5 s 后重启。设置在 `/data/catalyst/telemetryd.conf`（例子 `/etc/catalyst/telemetryd.conf.example`），`ENABLED=no` 关掉。配置值会进 OpenRC 的 `eval`，所以只允许 `[A-Za-z0-9.,:/+_-]`。
+- `scripts/test-arc.sh` 加了第 5 节（默认值、配置、拒绝注入），全部通过。顺带修了第 4 节两条早已过时的 ghostd 断言（`c825bce` 让 `NAME` 可空之后没改测试）。shellcheck 在 t5810 上没装，没跑。
+- `scripts/check-arc-kconfig.sh` 需要编出来的内核 `.config`，没做整镜像构建，所以没跑。需要的内核选项（`IIO_ST_LSM6DSX`、`CRYPTO_USER_API_SKCIPHER`、`CRYPTO_DEV_ROCKCHIP_V3`）片段里本来就有。
+
+### 还没做 / 局限
+
+- 都没上板。`aes_hw` 是否真的出现，取决于 Rockchip V3 驱动在 RK3506 上是否注册 `ecb(aes)` 并通过自检；不出现时只有 `aes_sw`（或 `aes_kernel_sw`），不会冒充。
+- IMU 经 sysfs 单次读取，每秒几十次；不是芯片的 ODR，也不适合做控制。若 arc-run / 新的 lsm6ds3 用户态驱动直接占用该 IMU（不经内核驱动），telemetryd 会显示没有 IMU。
+- telemetryd 的位姿只有 IMU 积分，会漂移，`ok` 恒为 false，网页上已注明不是 Ghost 的位姿。`vision` 恒为不在。
+- 没有认证：机器人网络上的任何人都能看（不能改）。
+- `rockchip_amp` 在 DTS 里仍是 `okay`（`1accead` 起就是，见 §6 第 1 条），本次没改，也没有任何代码去启用它。

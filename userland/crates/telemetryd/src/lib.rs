@@ -2,14 +2,16 @@
 //!
 //! Catalyst Arc 板上的 telemetry 采集后端：采样 IMU / 光流 / CAN / 系统状态，
 //! 复用已有 crate（`arc-can`、`sensor-merge`、`flow-sensor`、`benchmark`），
-//! 通过 WebSocket 把 JSON 帧推给浏览器仪表盘。协议见 `docs/telemetry/数据契约.md`。
+//! 在一个端口上同时提供仪表盘网页（`GET /`，编进二进制，离线可用）和
+//! WebSocket 实时 JSON（`/ws`）。协议见 `docs/telemetry/数据契约.md`。
 //!
-//! 分层约定：
+//! 分层：
 //!
-//! * 纯逻辑（本 crate 的 `message` / `frame` / `hardware` 模块）不做文件/网络
-//!   I/O，可在任意平台编译并跑单元测试；
-//! * I/O（IIO sysfs、`/proc`、socketcan、spidev、WebSocket）收敛在
-//!   `src/main.rs`（bin 层）。
+//! * `message` / `frame` / `hardware` / `http` / `hub`：纯逻辑，不做文件或
+//!   网络 I/O；
+//! * `sysfs`：读 IIO sysfs、`/proc`、`/sys/class/thermal` 等文件的 I/O 层，
+//!   所有路径都相对一个根目录，测试用临时目录伪造；
+//! * `src/main.rs`：线程、socketcan、spidev、TCP/WebSocket。
 //!
 //! 数据源通过 trait 抽象（[`ImuReader`] / [`SystemReader`] / [`FlowReader`]），
 //! 测试用 [`MockImuReader`] / [`MockSystemReader`] / [`MockFlowReader`]。
@@ -18,7 +20,10 @@
 
 pub mod frame;
 pub mod hardware;
+pub mod http;
+pub mod hub;
 pub mod message;
+pub mod sysfs;
 
 pub use frame::{
     alert_json, can_device, can_report, can_report_from_numbers, can_summary, flow_json, imu_json,
@@ -30,5 +35,5 @@ pub use hardware::{
 };
 pub use message::{
     AlertMessage, BenchReport, BenchResult, CanDevice, CanReport, CanSummary, Cmd, FlowJson, Hello,
-    ImuJson, PoseJson, Snapshot, SysJson, Vec3Json, VisionJson, ARCH, BOARD, CPU, OS, SOC,
+    HelloInfo, ImuJson, PoseJson, Snapshot, SysJson, Vec3Json, VisionJson, ARCH, BOARD, CPU, SOC,
 };

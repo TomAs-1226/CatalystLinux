@@ -1,4 +1,9 @@
-//! NEON DSP: biquad 级联滤波耗时 + 3 线程并行加速比。
+//! DSP: biquad 级联滤波耗时 + 3 线程并行加速比。
+//!
+//! 注意：`neon-dsp` 的 `BiquadCascadeFilter` 是**标量 C**（转置直接 II 型，
+//! 逐样本串行，没有 NEON 路径——IIR 的递推本身也没法按样本向量化）。所以
+//! 这里测的是 A7 的标量 VFP 浮点 + 访存，不是 NEON；结果名是 `dsp_biquad`，
+//! 不叫 "neon"。
 
 use std::hint::black_box;
 use std::time::{Duration, Instant};
@@ -13,8 +18,8 @@ const SAMPLES: usize = 4096;
 /// 8 级 biquad 级联 (neon-dsp 的 `BiquadCascadeFilter` 上限)。
 ///
 /// 每一级都是同一个二阶 Butterworth 低通 (归一化截止频率约 0.25, 直流增益 1,
-/// 奈奎斯特处零点), 串起来是 16 阶 IIR 低通 —— 作为有代表性的高阶滤波负载,
-/// 契约里沿用「1024-tap biquad」的称呼。
+/// 奈奎斯特处零点), 串起来是 16 阶 IIR 低通。原稿把它叫「1024-tap biquad」,
+/// 不对: 它是 8 个二阶节, 每样本 8 × 5 次乘加。
 const STAGES: [[f32; 5]; 8] = [[0.2929, 0.5858, 0.2929, 0.0, 0.1716]; 8];
 
 pub(crate) fn cascade() -> BiquadCascadeFilter {
@@ -52,7 +57,7 @@ pub fn bench_dsp() -> BenchResult {
     }
     let secs = t0.elapsed().as_secs_f64();
     let ms = secs * 1000.0 / rounds as f64;
-    BenchResult::new("neon_dsp", ms, "ms", "1024-tap biquad x 4096 samples")
+    BenchResult::new("dsp_biquad", ms, "ms", "8 级 biquad 级联 (16 阶 IIR) × 4096 样本, 1 核, 标量 C")
 }
 
 /// 单线程跑 `rounds` 轮, 返回耗时 (秒)。
@@ -84,7 +89,12 @@ pub fn bench_multicore() -> BenchResult {
 
     let speedup = if par > 0.0 && single.is_finite() { single / par } else { 1.0 };
     let speedup = if speedup.is_finite() && speedup > 0.0 { speedup } else { 1.0 };
-    BenchResult::new("multicore_speedup", speedup, "x", "3x A7 并行 vs 单线程 DSP")
+    BenchResult::new(
+        "multicore_speedup",
+        speedup,
+        "x",
+        "3 线程 vs 1 线程跑同样总量的 biquad 级联 (理想值 3; 板上其他负载会拉低)",
+    )
 }
 
 #[cfg(test)]
@@ -125,7 +135,7 @@ mod tests {
     #[test]
     fn bench_dsp_reports_positive_ms() {
         let r = bench_dsp();
-        assert_eq!(r.name, "neon_dsp");
+        assert_eq!(r.name, "dsp_biquad");
         assert_eq!(r.unit, "ms");
         assert!(r.value.is_finite() && r.value > 0.0);
     }

@@ -15,8 +15,9 @@ use crate::message::{
     Vec3Json, VisionJson,
 };
 
-/// `ImuReading` → `snapshot.imu`；`None` 时 `present: false`。
-pub fn imu_json(r: Option<&ImuReading>) -> ImuJson {
+/// `ImuReading` → `snapshot.imu`；`None` 时 `present: false`。`rate_hz` 是
+/// 实际读到的采样率。
+pub fn imu_json(r: Option<&ImuReading>, rate_hz: f64) -> ImuJson {
     match r {
         Some(im) => ImuJson {
             accel: Vec3Json { x: im.accel[0], y: im.accel[1], z: im.accel[2] },
@@ -24,6 +25,7 @@ pub fn imu_json(r: Option<&ImuReading>) -> ImuJson {
             temp_c: im.temp_c,
             whoami: im.whoami.clone(),
             present: true,
+            rate_hz,
         },
         None => ImuJson { present: false, ..ImuJson::default() },
     }
@@ -207,7 +209,7 @@ mod tests {
 
     #[test]
     fn imu_and_flow_absent_flag_present_false() {
-        let im = imu_json(None);
+        let im = imu_json(None, 0.0);
         assert!(!im.present);
         assert_eq!(im.accel, Vec3Json::default());
 

@@ -12,6 +12,8 @@
 #  5. catalyst-arc-run: nothing to run is a clean boot, autorun.off switches it
 #     off, a program `arc-run check --board` refuses is not started, and an
 #     admitted one starts as `arc-run run /data/catalyst/autorun.arc`.
+#  6. catalyst-telemetryd: on by default, its environment from its config, and
+#     values that would reach OpenRC's eval refused.
 # (arc-run, the .arc runtime, is userland/crates/arc-runtime: `cargo test`.)
 set -eu
 
@@ -33,7 +35,8 @@ ok "every script parses"
 if command -v shellcheck >/dev/null 2>&1; then
 	# openrc-run scripts are sh with a few names defined by OpenRC.
 	if shellcheck -s sh -S error "$OV"/etc/init.d/catalyst-can "$OV"/usr/sbin/catalyst-can-set \
-		"$OV"/usr/bin/catalyst-status "$OV"/etc/init.d/catalyst-ghostd "$OV"/etc/init.d/catalyst-arc-run; then
+		"$OV"/usr/bin/catalyst-status "$OV"/etc/init.d/catalyst-ghostd "$OV"/etc/init.d/catalyst-arc-run \
+		"$OV"/etc/init.d/catalyst-telemetryd; then
 		ok "shellcheck (errors) on the 1.7.0 scripts"
 	else
 		bad "shellcheck"
@@ -173,6 +176,32 @@ if out=$(autorun "$A" no); then bad "autorun: a refused program should fail to s
 fi
 touch "$A/autorun.off"
 if autorun "$A" ok | grep -q '^info: The robot program is switched off'; then ok "autorun: autorun.off"; else bad "autorun: autorun.off"; fi
+
+# --- 6. catalyst-telemetryd: on by default, read-only settings, no injection ---
+tele() {
+	CATALYST_TELEMETRYD_CONF="$1" sh -c '
+		einfo() { echo "info: $*"; }; eerror() { echo "error: $*"; }
+		default_start() { echo "run: $command $command_args"; }
+		. "$0"; start' "$OV/etc/init.d/catalyst-telemetryd"
+}
+want="run: /usr/bin/env TELEMETRYD_BIND=0.0.0.0 TELEMETRYD_PORT=5805 TELEMETRYD_CAN=can0 TELEMETRYD_IMU=auto TELEMETRYD_BENCH=0 TELEMETRYD_MAX_CLIENTS=4 /usr/bin/telemetryd"
+if [ "$(tele "$T/none.conf")" = "$want" ]; then ok "telemetryd on by default"; else bad "telemetryd on by default"; tele "$T/none.conf"; fi
+if [ "$(tele "$OV/etc/catalyst/telemetryd.conf.example")" = "$want" ]; then
+	ok "telemetryd example as shipped = the defaults"
+else
+	bad "telemetryd example as shipped = the defaults"; tele "$OV/etc/catalyst/telemetryd.conf.example"
+fi
+printf 'ENABLED=no\n' >"$T/t-off.conf"
+if tele "$T/t-off.conf" | grep -q '^info: telemetryd is off'; then ok "telemetryd ENABLED=no"; else bad "telemetryd ENABLED=no"; fi
+printf 'PORT=5806\nCAN=\nBENCH=yes\nFLOW=/dev/spidev1.1\nFLOW_SIGN=-1\n' >"$T/t-on.conf"
+want="run: /usr/bin/env TELEMETRYD_BIND=0.0.0.0 TELEMETRYD_PORT=5806 TELEMETRYD_CAN= TELEMETRYD_IMU=auto TELEMETRYD_BENCH=1 TELEMETRYD_MAX_CLIENTS=4 TELEMETRYD_FLOW=/dev/spidev1.1 TELEMETRYD_FLOW_SIGN=-1 /usr/bin/telemetryd"
+if [ "$(tele "$T/t-on.conf")" = "$want" ]; then ok "telemetryd settings from its config"; else bad "telemetryd settings from its config"; tele "$T/t-on.conf"; fi
+for v in 'PORT="5805;reboot"' 'CAN="can0 /bin/sh"' "IMU='\$(id)'"; do
+	printf '%s\n' "$v" >"$T/t-bad.conf"
+	if out=$(tele "$T/t-bad.conf"); then bad "telemetryd should refuse $v"; else
+		echo "$out" | grep -q '^error: .*characters it may not' && ok "telemetryd refuses $v" || bad "telemetryd refuses $v ($out)"
+	fi
+done
 
 echo
 if [ "$fail" -eq 0 ]; then echo "test-arc: all passed"; else echo "test-arc: $fail failed"; exit 1; fi

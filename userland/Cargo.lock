@@ -3392,7 +3392,6 @@ version = "0.1.0"
 dependencies = [
  "arc-can",
  "benchmark",
- "catalyst-nt",
  "flow-sensor",
  "imu-fusion",
  "sensor-merge",

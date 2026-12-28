@@ -1,13 +1,16 @@
 //! # benchmark
 //!
-//! Catalyst Arc 板上的性能 benchmark, 量化 RK3506G2 (3× Cortex-A7 @ NEON +
-//! VFPv4, 128MB DDR3L, 硬件 crypto-v4 引擎) 被榨干到什么程度, 结果供仪表盘
-//! 展示。每个 benchmark 都是一个独立函数, 返回 [`BenchResult`], 字段名与
+//! Catalyst Arc 板上的性能 benchmark (RK3506G2: 3× Cortex-A7, NEON +
+//! VFPv4, 128 MB DDR3L, Rockchip crypto 引擎), 结果供仪表盘展示。每个
+//! benchmark 都是一个独立函数, 返回 [`BenchResult`], 字段名与
 //! `docs/telemetry/数据契约.md` 第 6 节的 `bench` 消息一致。
 //!
-//! - [`fma::bench_fma`] — NEON 128-bit FMA 吞吐 (GFLOPS)
-//! - [`dsp::bench_dsp`] — biquad 级联滤波 4096 样本耗时 (ms)
-//! - [`aes::bench_aes`] — AES-256 硬件引擎 (AF_ALG) vs 软件 NEON (MB/s)
+//! 结果名只说实际测到的东西: 没编译 NEON 的构建不叫 "neon", 内核软件 AES
+//! 不叫 "hw"。
+//!
+//! - [`fma::bench_fma`] — 单核 FMA 吞吐 (GFLOPS; 板上是 NEON 128-bit)
+//! - [`dsp::bench_dsp`] — 8 级 biquad 级联滤波 4096 样本耗时 (ms, 标量)
+//! - [`aes::bench_aes`] — AES-256: 内核 `ecb(aes)` (AF_ALG, 引擎或内核软件) vs 软件 (MB/s)
 //! - [`mem::bench_memcpy_bw`] — DDR3L memcpy 带宽 (GB/s)
 //! - [`fusion::bench_fusion`] — `sensor-merge::PoseFuser::update` 单步耗时 (ms)
 //! - [`dsp::bench_multicore`] — 3 线程并行 DSP vs 单线程加速比 (x)
@@ -25,7 +28,7 @@ pub mod fma;
 pub mod fusion;
 pub mod mem;
 
-pub use aes::{CryptoBackend, HardwareAes, SoftwareAes};
+pub use aes::{CryptoBackend, SoftwareAes};
 
 use serde::Serialize;
 
@@ -52,8 +55,8 @@ impl BenchResult {
 
 /// 跑完整一轮, 按契约顺序返回所有可用的 benchmark 结果。
 ///
-/// 硬件 AES 仅在检测到内核 AF_ALG `ecb(aes)` 引擎时才会出现 (`aes_hw`);
-/// 软件 AES (`aes_sw`) 与其余项始终返回。
+/// 内核 AES 只在 AF_ALG `ecb(aes)` 可用时出现 (`aes_hw` 或 `aes_kernel_sw`,
+/// 视驱动而定); 软件 AES (`aes_sw`) 与其余项始终返回。
 pub fn run_all() -> Vec<BenchResult> {
     let mut out = Vec::with_capacity(8);
     out.push(fma::bench_fma());
@@ -65,15 +68,17 @@ pub fn run_all() -> Vec<BenchResult> {
     out
 }
 
+/// [`run`] 认识的选择键。
+pub const SELECTIONS: &[&str] = &["all", "", "fma", "neon", "dsp", "aes", "mem", "memory", "fusion", "multicore", "parallel"];
+
 /// 选择子集运行。`"all"` / `""` 等价于 [`run_all`]。
 ///
-/// 支持的选择键: `"neon"`, `"fma"`, `"dsp"`, `"aes"`, `"mem"`/`"memory"`,
+/// 支持的选择键: `"fma"`/`"neon"`, `"dsp"`, `"aes"`, `"mem"`/`"memory"`,
 /// `"fusion"`, `"multicore"`/`"parallel"`。未知键返回空列表。
 pub fn run(which: &str) -> Vec<BenchResult> {
     match which {
         "all" | "" => run_all(),
-        "neon" => vec![fma::bench_fma(), dsp::bench_dsp()],
-        "fma" => vec![fma::bench_fma()],
+        "fma" | "neon" => vec![fma::bench_fma()],
         "dsp" => vec![dsp::bench_dsp()],
         "aes" => aes::bench_aes(),
         "mem" | "memory" => vec![mem::bench_memcpy_bw()],
@@ -113,9 +118,11 @@ mod tests {
     #[test]
     fn run_selects_subsets() {
         assert_eq!(run("fma").len(), 1);
-        assert_eq!(run("neon").len(), 2);
+        assert_eq!(run("neon").len(), 1);
+        assert_eq!(run("dsp")[0].name, "dsp_biquad");
         assert!(run("aes").iter().any(|r| r.name == "aes_sw"));
         assert_eq!(run("bogus").len(), 0);
+        assert!(!SELECTIONS.contains(&"bogus"));
         assert_eq!(run("").len(), run("all").len());
     }
 }

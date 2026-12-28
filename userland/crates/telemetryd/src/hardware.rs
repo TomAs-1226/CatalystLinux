@@ -4,28 +4,18 @@
 //! 用 [`MockImuReader`] / [`MockSystemReader`] / [`MockFlowReader`]。trait 只
 //! 描述「读什么」，不碰文件或网络——真正的 I/O 收敛在 `src/main.rs`。
 
-/// 一次 IMU 读数：加速度 m/s²、角速度 rad/s、温度 °C。
-#[derive(Debug, Clone, PartialEq)]
+/// 一次 IMU 读数：加速度 m/s²、角速度 rad/s、温度 °C（IIO 坐标系，即芯片
+/// 坐标系，未转到机器人坐标系）。
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct ImuReading {
     /// 线加速度，m/s²。
     pub accel: [f64; 3],
     /// 角速度，rad/s。
     pub gyro: [f64; 3],
-    /// 温度，°C。
-    pub temp_c: f64,
-    /// WHO_AM_I 寄存器（或 IIO 设备名），如 `"0x6a"`。
+    /// 温度，°C；驱动没有温度通道时 `None`。
+    pub temp_c: Option<f64>,
+    /// IIO 设备名（去掉 `_accel`/`_gyro` 后缀），如 `"lsm6ds3tr-c"`。
     pub whoami: String,
-}
-
-impl Default for ImuReading {
-    fn default() -> Self {
-        ImuReading {
-            accel: [0.0; 3],
-            gyro: [0.0; 3],
-            temp_c: 0.0,
-            whoami: "0x6a".into(),
-        }
-    }
 }
 
 /// 系统状态：CPU/内存占用百分比、SoC 温度、1 分钟负载。
@@ -140,8 +130,8 @@ mod tests {
         let reading = ImuReading {
             accel: [0.0, 0.0, 9.81],
             gyro: [0.1, -0.2, 0.0],
-            temp_c: 31.5,
-            whoami: "0x6a".into(),
+            temp_c: Some(31.5),
+            whoami: "lsm6ds3tr-c".into(),
         };
         let mut imu = MockImuReader::new(reading.clone());
         assert_eq!(imu.read(), Some(reading));
@@ -160,10 +150,5 @@ mod tests {
         assert_eq!(flow.read(0.0, 0.01), Some(fs));
         let mut none = MockFlowReader::absent();
         assert_eq!(none.read(0.0, 0.01), None);
-    }
-
-    #[test]
-    fn default_imu_reading_uses_the_lsm6ds3_whoami() {
-        assert_eq!(ImuReading::default().whoami, "0x6a");
     }
 }

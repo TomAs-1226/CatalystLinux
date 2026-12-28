@@ -1,9 +1,12 @@
-//! 用 cc crate 编译 `c/` 下的 NEON FMA 内核。
+//! Compiles the FMA kernel in `c/` with the cc crate.
 //!
-//! - ARMv7 目标 (RK3506G2 的 Cortex-A7): 显式开启 `-mfpu=neon-vfpv4
-//!   -mfloat-abi=hard`, 让编译器定义 `__ARM_NEON` 从而启用 NEON 路径。
-//! - 其它目标 (x86 开发机): C 自动回退到等价标量实现, 结果与 NEON 一致,
-//!   因此单元测试可直接 `cargo test` 运行。
+//! - 32-bit ARM (the RK3506G2's Cortex-A7): `-mfpu=neon-vfpv4
+//!   -mfloat-abi=hard`, so the compiler defines `__ARM_NEON` and
+//!   `__ARM_FEATURE_FMA` and the NEON kernel is built. The
+//!   `neon_is_compiled_exactly_on_armv7` test fails if a toolchain drops the
+//!   flag, rather than letting a scalar number be labelled NEON.
+//! - Anything else (x86 development machines): the scalar fallback, labelled
+//!   as such in the result.
 
 use std::env;
 

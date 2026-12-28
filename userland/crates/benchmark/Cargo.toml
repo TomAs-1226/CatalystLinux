@@ -6,8 +6,13 @@ edition.workspace = true
 license.workspace = true
 build = "build.rs"
 
+[[bin]]
+name = "catalyst-bench"
+path = "src/bin/catalyst-bench.rs"
+
 [dependencies]
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 neon-dsp.workspace = true
 sensor-merge.workspace = true
 imu-fusion.workspace = true
@@ -18,5 +23,3 @@ libc = "0.2"
 [build-dependencies]
 cc = "1"
 
-[dev-dependencies]
-serde_json = "1"
