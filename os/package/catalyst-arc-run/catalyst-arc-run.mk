@@ -25,6 +25,8 @@ CATALYST_ARC_RUN_RUST_DIR = $(@D)/target/$(RUSTC_TARGET_NAME)/release
 define CATALYST_ARC_RUN_BUILD_CMDS
 	cd $(@D) && $(TARGET_MAKE_ENV) $(TARGET_CONFIGURE_OPTS) $(PKG_CARGO_ENV) \
 		cargo build --locked --release -p catalyst-arc-runtime --bin arc-run
+	cd $(@D) && $(TARGET_MAKE_ENV) $(TARGET_CONFIGURE_OPTS) $(PKG_CARGO_ENV) \
+		cargo build --locked --release -p lsm6ds3 --example lsm6ds3
 endef
 
 # The crate's example program goes with it, to try on a fresh card:
@@ -33,6 +35,8 @@ endef
 # and the board config's commented example (copy it to /data/catalyst/arc-board.conf).
 define CATALYST_ARC_RUN_INSTALL_TARGET_CMDS
 	$(INSTALL) -D -m 0755 $(CATALYST_ARC_RUN_RUST_DIR)/arc-run $(TARGET_DIR)/usr/bin/arc-run
+	# The IMU tool: who-am-i, a reading, the FIFO stream, a raw spidev read.
+	$(INSTALL) -D -m 0755 $(CATALYST_ARC_RUN_RUST_DIR)/examples/lsm6ds3 $(TARGET_DIR)/usr/bin/catalyst-imu
 	$(INSTALL) -D -m 0644 $(@D)/crates/arc-runtime/examples/imu_broadcast.arc \
 		$(TARGET_DIR)/usr/share/catalyst-arc/examples/imu_broadcast.arc
 	$(INSTALL) -D -m 0644 $(@D)/crates/arc-runtime/examples/arc-board.conf.example \

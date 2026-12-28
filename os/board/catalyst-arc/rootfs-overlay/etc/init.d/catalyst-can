@@ -1,62 +1,109 @@
 #!/sbin/openrc-run
-# The robot's CAN bus (can0, CAN0 on pins 5/6), up from boot: 1 Mbit/s classic
-# CAN, the FRC bus's speed, so the Arc hears the roboRIO and the motor
-# controllers without anyone typing `ip link`. FD is off by default: a CAN FD
-# frame on a bus of classic devices is an error frame to each of them.
+# The robot's CAN bus (can0, CAN0 on pins 5/6), up from boot, in the mode the
+# robot uses, without anyone typing `ip link`.
 #
-# A bus-off (a short, a loose wire) is recovered by itself after 100 ms,
-# rather than leaving CAN dead until the next restart.
+# auto (the default): catalyst-can-probe finds the mode. It listens, never
+# sending (listen-only: no ACK, no error flag), in 1 Mbit/s CAN FD with an
+# 8, 5 or 2 Mbit/s data phase and in 1 Mbit/s classic CAN, and sets the first
+# the robot's traffic proves: an FD data rate by frames with the bit-rate
+# switch read at that rate, classic by three rounds of clean classic-only
+# traffic. Until then can0 stays listen-only (it hears 1 Mbit/s traffic but
+# sends nothing); with the robot off it keeps trying. Once found it watches
+# the bus, and listens again if errors pile up. `catalyst-status can` shows
+# where it is; the log has what it did (`logread | grep catalyst-can`).
 #
 # /data/catalyst/can, if present, says otherwise ("catalyst-can-set" writes it):
+#   auto                   as above
 #   off                    leave can0 down
-#   <bitrate>              classic CAN at that rate, e.g. 500000
-#   <bitrate> <dbitrate>   CAN FD, e.g. 1000000 5000000 (a CANivore-style FD bus)
+#   <bitrate>              classic CAN at that rate, e.g. 1000000
+#   <bitrate> <dbitrate>   CAN FD, e.g. 1000000 5000000
+#
+# A bus-off (a short, a loose wire) is recovered by itself after 100 ms.
 
 description="The robot's CAN bus"
+supervisor=supervise-daemon
+command=${CATALYST_CAN_PROBE:-/usr/sbin/catalyst-can-probe}
+pidfile=/run/catalyst-can.pid
+respawn_delay=2
+respawn_max=0
+output_logger="logger -t catalyst-can"
+error_logger="logger -t catalyst-can -p user.err"
+
+CONF=${CATALYST_CAN_CONF:-/data/catalyst/can}
+SYSNET=${CATALYST_CAN_SYSNET:-/sys/class/net}
+STATE=/run/catalyst/can
+IF=can0
+command_args="--iface $IF --config $CONF --state $STATE"
 
 depend() {
 	need catalyst-early
 	after catalyst-late
 }
 
-CONF=/data/catalyst/can
-IF=can0
+# The config's first line that is not blank or a comment.
+can_setting() {
+	sed -n 's/#.*//; /[^[:space:]]/{p;q;}' "$CONF" 2>/dev/null
+}
+
+# auto, off, fixed, or bad (then auto is used).
+can_kind() {
+	case "$#" in
+	0) echo auto; return ;;
+	1) case "$1" in auto | off) echo "$1"; return ;; esac ;;
+	2) ;;
+	*) echo bad; return ;;
+	esac
+	case "$1$2" in
+	*[!0-9]*) echo bad ;;
+	*) echo fixed ;;
+	esac
+}
 
 start() {
-	set -- $(cat "$CONF" 2>/dev/null)
-	if [ "$1" = off ]; then
-		einfo "CAN: switched off"
+	# shellcheck disable=SC2046
+	set -- $(can_setting)
+	kind=$(can_kind "$@")
+	if [ "$kind" = off ]; then
+		ip link set $IF down 2>/dev/null
+		einfo "CAN: switched off ($CONF)"
 		return 0
 	fi
-	bitrate=${1:-1000000}
-	dbitrate=$2
-	case "$bitrate$dbitrate" in
-	*[!0-9]*)
-		ewarn "CAN: $CONF does not read as rates ('$*'): using 1000000"
-		bitrate=1000000
-		dbitrate=
-		;;
-	esac
-	if [ ! -e /sys/class/net/$IF ]; then
+	if [ ! -e "$SYSNET/$IF" ]; then
 		eend 1 "CAN: there is no $IF"
 		return 1
 	fi
-	if [ -n "$dbitrate" ]; then
-		ebegin "CAN: $IF at $bitrate, data at $dbitrate (FD)"
-		set -- fd on dbitrate "$dbitrate"
-	else
-		ebegin "CAN: $IF at $bitrate"
-		set -- fd off
+	if [ "$kind" = bad ]; then
+		ewarn "CAN: $CONF does not read as auto, off or rates ('$*'): using auto"
+		kind=auto
 	fi
-	ip link set $IF down 2>/dev/null
-	ip link set $IF type can bitrate "$bitrate" "$@" restart-ms 100 &&
-		ip link set $IF txqueuelen 256 &&
-		ip link set $IF up
-	eend $?
+	if [ ! -x "$command" ]; then
+		# Not expected (the image carries it): hear the bus, send nothing.
+		ewarn "CAN: no $command: $IF listen-only at 1000000/5000000 FD"
+		ip link set $IF down 2>/dev/null
+		ip link set $IF type can bitrate 1000000 dbitrate 5000000 fd on listen-only on restart-ms 100 &&
+			ip link set $IF up
+		return
+	fi
+	if [ "$kind" = fixed ]; then
+		ebegin "CAN: $IF at $*"
+		# shellcheck disable=SC2086
+		"$command" $command_args --apply
+		rc=$?
+		# 2: the prober does not take these rates (out of range): use auto.
+		if [ $rc -ne 2 ]; then
+			eend $rc
+			return
+		fi
+		eend 1 "CAN: $CONF: rates out of range: using auto"
+	fi
+	einfo "CAN: $IF auto (listening for the robot's mode)"
+	default_start
 }
 
 stop() {
+	[ -e "$pidfile" ] && default_stop
 	ebegin "CAN: $IF down"
 	ip link set $IF down 2>/dev/null
+	rm -f "$STATE"
 	eend 0
 }

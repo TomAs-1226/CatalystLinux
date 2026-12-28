@@ -22,7 +22,13 @@
 //! * [`heartbeat`] —— roboRIO / Systemcore Universal Heartbeat 解码。
 //! * [`sniff`] —— 被动总线监听：解码、过滤、统计、告警。
 //! * [`candump`] —— candump 日志格式的读写（可回放进 sniffer）。
-//! * [`socketcan`] —— socketcan 收发的最小封装。
+//! * [`socketcan`] —— socketcan 收发的最小封装（经典帧与 FD 帧、内核错误帧）。
+//! * [`busmode`] —— 总线模式（经典 / FD、速率）：`ip` 参数、读回链路状态、状态文件。
+//! * [`probe`] —— 自动识别机器人总线模式的状态机（只听不发地试各个候选模式）。
+//!
+//! 板上的 `catalyst-can-probe`（`src/bin`）用 `busmode` + `probe` 在开机时找出
+//! Systemcore 总线的速率（默认 auto：1M/8M、1M/5M、1M/2M FD，再到 1M 经典），
+//! 把结果写进 `/run/catalyst/can`；见 `probe` 模块文档。
 
 pub mod id;
 pub mod frame;
@@ -30,9 +36,12 @@ pub mod heartbeat;
 pub mod sniff;
 pub mod candump;
 pub mod socketcan;
+pub mod busmode;
+pub mod probe;
 
 pub use id::{device_type, manufacturer, CanId};
 pub use frame::{DioInputs, ImuAttitude, Odometry};
 pub use heartbeat::{RobotHeartbeat, RobotMode, HEARTBEAT_ID};
 pub use sniff::{Alert, Decoded, DeviceKey, Filter, FrameSource, Sniffer, SnifferConfig, TimedFrame};
-pub use socketcan::{CanFrame, CanSocket};
+pub use socketcan::{CanFrame, CanSocket, Rx};
+pub use busmode::{BusState, CanMode, CanSetting, LinkStats};

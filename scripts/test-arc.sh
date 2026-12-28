@@ -7,14 +7,17 @@
 #  1. Every shell script the Arc's root filesystem carries parses (sh -n),
 #     and passes shellcheck when it is installed.
 #  2. catalyst-status, against a made-up /proc, /sys and `ip` output.
-#  3. catalyst-can-set refuses rates that are not numbers.
+#  3. catalyst-can-set refuses rates that are not numbers or out of range.
 #  4. catalyst-ghostd: off by default, and `ghostd run`'s arguments from its config.
 #  5. catalyst-arc-run: nothing to run is a clean boot, autorun.off switches it
 #     off, a program `arc-run check --board` refuses is not started, and an
 #     admitted one starts as `arc-run run /data/catalyst/autorun.arc`.
 #  6. catalyst-telemetryd: on by default, its environment from its config, and
 #     values that would reach OpenRC's eval refused.
-# (arc-run, the .arc runtime, is userland/crates/arc-runtime: `cargo test`.)
+#  7. catalyst-can: what it runs for auto (the default), off, fixed rates and
+#     a config it cannot read.
+# (arc-run, the .arc runtime, is userland/crates/arc-runtime: `cargo test`;
+# the CAN prober's decisions are userland/crates/arc-can's `cargo test`.)
 set -eu
 
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
@@ -48,7 +51,7 @@ R="$T/root"
 mkdir -p "$R/etc/catalyst" "$R/proc" "$R/sys/class/thermal/thermal_zone0" \
 	"$R/sys/class/net/eth0" "$R/sys/class/net/can0" "$R/sys/rk_amp" "$R/ip" \
 	"$R/sys/bus/iio/devices/iio:device0" "$R/sys/bus/iio/devices/iio:device1" \
-	"$R/sys/bus/iio/devices/iio:device2" "$R/dev"
+	"$R/sys/bus/iio/devices/iio:device2" "$R/dev" "$R/run/catalyst"
 printf 'version=1.7.0-arc\nbuild=1\n' >"$R/etc/catalyst/version"
 echo "1234.56 2000.00" >"$R/proc/uptime"
 echo "0.15 0.10 0.05 1/80 321" >"$R/proc/loadavg"
@@ -71,6 +74,7 @@ echo lsm6ds3tr-c_accel >"$R/sys/bus/iio/devices/iio:device0/name"
 echo lsm6ds3tr-c_gyro >"$R/sys/bus/iio/devices/iio:device1/name"
 echo ff4e8000.adc >"$R/sys/bus/iio/devices/iio:device2/name"
 touch "$R/sys/rk_amp/boot_cpu" "$R/dev/rpmsg_ctrl0"
+printf 'phase=fixed\nmode=classic\nbitrate=1000000\nlisten_only=no\nsince=5\n' >"$R/run/catalyst/can"
 
 cat >"$T/want" <<'EOF'
 version: 1.7.0-arc
@@ -82,6 +86,7 @@ data: 120 MB free of 3500 MB
 eth0: up 10.58.5.78/8
 usb0: none
 can: ERROR-ACTIVE 1000000, 2 restarts, 5 bus errors
+can-mode: 1000000 classic (fixed)
 imu: lsm6ds3tr-c_accel lsm6ds3tr-c_gyro
 m0: amp driver yes, 1 rpmsg devices
 ssh: on
@@ -98,17 +103,40 @@ if CATALYST_STATUS_ROOT="$R" sh "$OV/usr/bin/catalyst-status" nonsense >/dev/nul
 else
 	ok "catalyst-status refuses an unknown name"
 fi
+# auto, still listening: an FD link in listen-only, and what the prober says.
+printf '%s\n' \
+	'3: can0: <NOARP,UP,LOWER_UP,ECHO> mtu 72 qdisc pfifo_fast state UP mode DEFAULT group default qlen 256' \
+	'    link/can  promiscuity 0 minmtu 0 maxmtu 0 ' \
+	'    can <LISTEN-ONLY,FD> state ERROR-ACTIVE (berr-counter tx 0 rx 0) restart-ms 100 ' \
+	'	  bitrate 1000000 sample-point 0.800 ' \
+	'	  dbitrate 8000000 dsample-point 0.736 ' \
+	'	  re-started bus-errors arbit-lost error-warn error-pass bus-off' \
+	'	  0          0          0          0          0          0         ' \
+	>"$R/ip/-details_-statistics_link_show_can0"
+printf 'phase=probing\nmode=fd\nbitrate=1000000\ndbitrate=8000000\nlisten_only=yes\nsince=5\n' >"$R/run/catalyst/can"
+got="$(CATALYST_STATUS_ROOT="$R" sh "$OV/usr/bin/catalyst-status" can)|$(CATALYST_STATUS_ROOT="$R" sh "$OV/usr/bin/catalyst-status" can-mode)"
+want="ERROR-ACTIVE 1000000/8000000 FD listen-only, 0 restarts, 0 bus errors|probing (listen-only, trying 1000000/8000000 FD)"
+if [ "$got" = "$want" ]; then ok "catalyst-status can while probing"; else bad "catalyst-status can while probing: $got"; fi
+for st in "phase=found mode=fd bitrate=1000000 dbitrate=5000000|1000000/5000000 FD (auto, found)" \
+	"phase=holding mode=fd bitrate=1000000 dbitrate=8000000|holding (listen-only, 1000000/8000000 FD, data rate not yet seen)" \
+	"phase=off mode=off|off"; do
+	echo "${st%%|*}" | tr ' ' '\n' >"$R/run/catalyst/can"
+	got=$(CATALYST_STATUS_ROOT="$R" sh "$OV/usr/bin/catalyst-status" can-mode)
+	if [ "$got" = "${st#*|}" ]; then ok "catalyst-status can-mode: $got"; else bad "catalyst-status can-mode: '$got', want '${st#*|}'"; fi
+done
+
 # A bare board: nothing there, and nothing breaks.
 mkdir -p "$T/empty"
 if CATALYST_STATUS_ROOT="$T/empty" sh "$OV/usr/bin/catalyst-status" >"$T/got" 2>"$T/err" &&
-	grep -qx 'can: none' "$T/got" && grep -qx 'imu: none' "$T/got" && [ ! -s "$T/err" ]; then
+	grep -qx 'can: none' "$T/got" && grep -qx 'can-mode: none' "$T/got" && grep -qx 'imu: none' "$T/got" &&
+	[ ! -s "$T/err" ]; then
 	ok "catalyst-status on a bare board"
 else
 	bad "catalyst-status on a bare board"; cat "$T/got" "$T/err"
 fi
 
 # --- 3. catalyst-can-set refuses nonsense before touching anything ---
-for args in "fast" "1000000 5M" "1 2 3"; do
+for args in "fast" "1000000 5M" "1 2 3" "2000000" "5000" "1000000 500000" "1000000 9000000"; do
 	# shellcheck disable=SC2086
 	if sh "$OV/usr/sbin/catalyst-can-set" $args >/dev/null 2>&1; then
 		bad "catalyst-can-set $args should fail"
@@ -202,6 +230,65 @@ for v in 'PORT="5805;reboot"' 'CAN="can0 /bin/sh"' "IMU='\$(id)'"; do
 		echo "$out" | grep -q '^error: .*characters it may not' && ok "telemetryd refuses $v" || bad "telemetryd refuses $v ($out)"
 	fi
 done
+
+# --- 7. catalyst-can: auto by default, the prober for fixed rates, nothing for off ---
+mkdir -p "$T/sysnet/can0"
+printf '#!/bin/sh\necho "probe $*"\n[ -z "$PROBE_RC" ] || exit "$PROBE_RC"\n' >"$T/probe"
+chmod +x "$T/probe"
+canrc() {
+	# OpenRC's helpers, stood in for; `ip` prints what it would do.
+	CATALYST_CAN_CONF="$1" CATALYST_CAN_SYSNET="${2:-$T/sysnet}" CATALYST_CAN_PROBE="${3:-$T/probe}" sh -c '
+		einfo() { echo "info: $*"; }; ewarn() { echo "warn: $*"; }; ebegin() { echo "begin: $*"; }
+		eend() { echo "end: $*"; }; ip() { echo "ip $*"; }
+		default_start() { echo "daemon: $command $command_args"; }
+		. "$0"; start' "$OV/etc/init.d/catalyst-can"
+}
+args="--iface can0 --config"
+if canrc "$T/none" | grep -qx "daemon: $T/probe $args $T/none --state /run/catalyst/can"; then
+	ok "catalyst-can: no config is auto"
+else
+	bad "catalyst-can: no config is auto"; canrc "$T/none"
+fi
+printf '# robot bus\nauto\n' >"$T/c-auto"
+if canrc "$T/c-auto" | grep -q '^daemon: '; then ok "catalyst-can: auto"; else bad "catalyst-can: auto"; canrc "$T/c-auto"; fi
+echo off >"$T/c-off"
+out=$(canrc "$T/c-off")
+if echo "$out" | grep -qx 'ip link set can0 down' && ! echo "$out" | grep -q -e '^daemon' -e '^probe'; then
+	ok "catalyst-can: off"
+else
+	bad "catalyst-can: off"; echo "$out"
+fi
+echo "1000000 5000000" >"$T/c-fd"
+out=$(canrc "$T/c-fd")
+if echo "$out" | grep -qx "probe $args $T/c-fd --state /run/catalyst/can --apply" && ! echo "$out" | grep -q '^daemon'; then
+	ok "catalyst-can: fixed rates are applied, not probed"
+else
+	bad "catalyst-can: fixed rates"; echo "$out"
+fi
+PROBE_RC=2
+export PROBE_RC
+out=$(canrc "$T/c-fd")
+unset PROBE_RC
+if echo "$out" | grep -q '^daemon: '; then ok "catalyst-can: rates the prober refuses fall back to auto"; else bad "catalyst-can: refused rates"; echo "$out"; fi
+echo "fast please" >"$T/c-bad"
+out=$(canrc "$T/c-bad")
+if echo "$out" | grep -q "^warn: .*using auto" && echo "$out" | grep -q '^daemon: '; then
+	ok "catalyst-can: an unreadable config is auto"
+else
+	bad "catalyst-can: unreadable config"; echo "$out"
+fi
+out=$(canrc "$T/none" "$T/nosysnet" || true)
+if echo "$out" | grep -q "^end: 1 CAN: there is no can0" && ! echo "$out" | grep -q '^daemon'; then
+	ok "catalyst-can: no can0"
+else
+	bad "catalyst-can: no can0"; echo "$out"
+fi
+out=$(canrc "$T/none" "$T/sysnet" "$T/missing" || true)
+if echo "$out" | grep -q 'listen-only on' && ! echo "$out" | grep -q '^daemon'; then
+	ok "catalyst-can: without the prober, listen-only"
+else
+	bad "catalyst-can: without the prober"; echo "$out"
+fi
 
 echo
 if [ "$fail" -eq 0 ]; then echo "test-arc: all passed"; else echo "test-arc: $fail failed"; exit 1; fi

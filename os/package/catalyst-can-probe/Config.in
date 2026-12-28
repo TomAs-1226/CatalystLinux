@@ -1,0 +1,11 @@
+config BR2_PACKAGE_CATALYST_CAN_PROBE
+	bool "catalyst-can-probe"
+	depends on BR2_PACKAGE_HOST_RUSTC_TARGET_ARCH_SUPPORTS
+	select BR2_PACKAGE_HOST_RUSTC
+	help
+	  catalyst-can-probe (userland/crates/arc-can): sets can0 as
+	  /data/catalyst/can says, and by default (auto) finds the
+	  robot's CAN mode (1 Mbit/s with an 8, 5 or 2 Mbit/s CAN FD data
+	  phase, or classic) by listening without sending, then sets it.
+	  The catalyst-can service runs it. Cross-built with cargo; needs
+	  iproute2's ip.

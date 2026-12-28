@@ -34,7 +34,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::heartbeat::{RobotHeartbeat, HEARTBEAT_ID, HEARTBEAT_PERIOD_US};
 use crate::id::{device_type, manufacturer, CanId};
-use crate::socketcan::{CanFrame, CanSocket, CANFD_BRS, CANFD_ESI};
+use crate::socketcan::{canfd_wire_len, CanFrame, CanSocket, CANFD_BRS, CANFD_ESI};
 
 // ---------------------------------------------------------------------------
 // Frame sources
@@ -326,16 +326,19 @@ impl BusTiming {
     /// * FD: arbitration SOF…BRS = 36 bits, then ESI, DLC(4), data, stuff
     ///   count(4), CRC(17 up to 16 bytes, else 21) with its fixed stuff bits,
     ///   CRC delimiter; ACK, EOF and IFS (12 bits) back at the nominal rate.
-    ///   Without BRS the whole frame runs at the nominal rate.
+    ///   Without BRS the whole frame runs at the nominal rate. The payload is
+    ///   counted at the length the DLC puts on the wire (13 bytes go out as
+    ///   16: see [`canfd_wire_len`]).
     pub fn frame_bits(&self, frame: &CanFrame) -> (u32, u32) {
-        let n = (frame.len as u32).min(64);
         if !frame.is_fd() {
+            let n = (frame.len as u32).min(8);
             let mut bits = 67 + 8 * n;
             if self.worst_case_stuffing {
                 bits += (54 + 8 * n - 1) / 4; // SOF through CRC is stuffed
             }
             return (bits, 0);
         }
+        let n = canfd_wire_len(frame.len as usize) as u32;
         let crc: u32 = if n > 16 { 21 } else { 17 };
         let fixed_stuff = (crc + 4).div_ceil(4); // stuff count and CRC carry fixed stuff bits
         let mut arbitration = 36;
@@ -350,6 +353,13 @@ impl BusTiming {
         } else {
             (arbitration + data + tail, 0)
         }
+    }
+
+    /// The rates of a bus mode (see [`crate::busmode::CanMode`]): a classic
+    /// bus's data rate is its nominal rate.
+    pub fn of_mode(mode: &crate::busmode::CanMode) -> Self {
+        let nominal = mode.bitrate();
+        Self { nominal_bps: nominal, data_bps: mode.dbitrate().unwrap_or(nominal), worst_case_stuffing: false }
     }
 
     /// Time the frame holds the bus, in nanoseconds.
@@ -500,6 +510,8 @@ fn prune(times: &mut VecDeque<u64>, now_us: u64, window_us: u64) {
 pub struct BusStats {
     pub frames: u64,
     pub fd_frames: u64,
+    /// FD frames whose data phase ran at the data rate (BRS set).
+    pub brs_frames: u64,
     pub bytes: u64,
     /// Total time frames held the bus.
     pub airtime_ns: u64,
@@ -669,6 +681,7 @@ impl Sniffer {
         let bus = &mut self.bus;
         bus.frames += 1;
         bus.fd_frames += decoded.fd as u64;
+        bus.brs_frames += (decoded.fd && decoded.brs) as u64;
         bus.bytes += t.frame.len as u64;
         bus.airtime_ns += air;
         bus.first_seen_us.get_or_insert(ts);
@@ -876,16 +889,21 @@ impl Sniffer {
             );
         }
         let timing = &self.config.bus;
+        let rates = if timing.data_bps != timing.nominal_bps {
+            format!("{}/{} kbit/s", timing.nominal_bps / 1000, timing.data_bps / 1000)
+        } else {
+            format!("{} kbit/s", timing.nominal_bps / 1000)
+        };
         let _ = writeln!(
             out,
-            "bus: {} frames ({} FD, {} filtered), {:.0} frames/s, load {:.1}% ({:.0} kbit/s at {} kbit/s)",
+            "bus: {} frames ({} FD, {} BRS, {} filtered), {:.0} frames/s, load {:.1}% ({:.0} kbit/s at {rates})",
             self.bus.frames,
             self.bus.fd_frames,
+            self.bus.brs_frames,
             self.bus.filtered_out,
             self.bus.rate_hz(now_us, w),
             100.0 * self.bus.load(now_us, w),
             self.bus.bits_per_s(now_us, w, timing) / 1000.0,
-            timing.nominal_bps / 1000,
         );
         match self.heartbeat {
             Some(s) if self.heartbeat_present(now_us) => {
@@ -1037,6 +1055,49 @@ mod tests {
         // 64 bytes uses the 21-bit CRC.
         let big = CanFrame { flags: CANFD_FDF | CANFD_BRS, ..CanFrame::new(1, &[0; 64]) };
         assert_eq!(t.frame_bits(&big).1, 1 + 4 + 512 + 4 + 21 + 7 + 1);
+        // 13 bytes go out as 16 (DLC 10), still under the 17-bit CRC; 17 as 20.
+        let odd = CanFrame::new_fd(1, &[0; 13], true);
+        assert_eq!(t.frame_bits(&odd).1, 1 + 4 + 128 + 4 + 17 + 6 + 1);
+        let twenty = CanFrame::new_fd(1, &[0; 17], true);
+        assert_eq!(t.frame_bits(&twenty).1, 1 + 4 + 160 + 4 + 21 + 7 + 1);
+        // A short FD frame is not a classic one: it carries the FD fields.
+        let short = CanFrame::new_fd(1, &[0; 8], true);
+        assert_eq!(t.frame_bits(&short), (48, 1 + 4 + 64 + 4 + 17 + 6 + 1));
+    }
+
+    #[test]
+    fn fd_bus_load_at_the_systemcore_rates() {
+        // 1 Mbit/s arbitration; 64-byte BRS frames at 5 and 8 Mbit/s.
+        let big = CanFrame::new_fd(1, &[0; 64], true);
+        let data_bits = (1 + 4 + 512 + 4 + 21 + 7 + 1) as u64;
+        for data_bps in [2_000_000u32, 5_000_000, 8_000_000] {
+            let t = BusTiming { nominal_bps: 1_000_000, data_bps, worst_case_stuffing: false };
+            let want = 48 * 1000 + data_bits * 1_000_000_000 / data_bps as u64;
+            assert_eq!(t.airtime_ns(&big), want, "at {data_bps}");
+        }
+        // 1000 such frames a second at 1/5 Mbit/s: 48 µs + 109.8 µs each = 15.8 %.
+        let mut s = Sniffer::new(SnifferConfig {
+            bus: BusTiming { nominal_bps: 1_000_000, data_bps: 5_000_000, worst_case_stuffing: false },
+            ..Default::default()
+        });
+        for i in 0..1000u64 {
+            s.observe(&TimedFrame { ts_us: 1 + i * 1000, frame: big });
+        }
+        let load = s.bus().load(1_000_000, 1_000_000);
+        let each_ns = 48_000.0 + data_bits as f64 * 200.0;
+        assert!((load - 1000.0 * each_ns / 1e9).abs() < 1e-9, "{load}");
+        assert_eq!((s.bus().fd_frames, s.bus().brs_frames), (1000, 1000));
+        assert!(s.table(1_000_000).contains("1000 FD, 1000 BRS"), "{}", s.table(1_000_000));
+        assert!(s.table(1_000_000).contains("at 1000/5000 kbit/s"));
+    }
+
+    #[test]
+    fn timing_of_a_mode() {
+        use crate::busmode::CanMode;
+        let fd = BusTiming::of_mode(&CanMode::Fd { bitrate: 1_000_000, dbitrate: 8_000_000 });
+        assert_eq!((fd.nominal_bps, fd.data_bps), (1_000_000, 8_000_000));
+        let classic = BusTiming::of_mode(&CanMode::Classic { bitrate: 500_000 });
+        assert_eq!((classic.nominal_bps, classic.data_bps), (500_000, 500_000));
     }
 
     #[test]

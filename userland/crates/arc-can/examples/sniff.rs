@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use arc_can::candump::{self, CandumpReader};
 use arc_can::sniff::{wall_clock_us, Alert, BusTiming, Filter, FrameSource, Sniffer, SnifferConfig};
-use arc_can::{device_type, manufacturer, CanSocket};
+use arc_can::{device_type, manufacturer, BusState, CanSocket};
 
 const HELP: &str = "\
 usage: sniff [IFACE] [options]
@@ -31,8 +31,10 @@ usage: sniff [IFACE] [options]
   --class N           API class
   --index N           API index
   --mask ID[/MASK]    hex id and mask, e.g. 00050000/00FF0000
-  --bitrate BPS       nominal bit rate (default 1000000)
-  --data-bitrate BPS  CAN FD data rate for BRS frames (default = nominal)
+  --bitrate BPS       nominal bit rate (default: what the CAN service set,
+                      from /run/catalyst/can, else 1000000)
+  --data-bitrate BPS  CAN FD data rate for BRS frames (default: the same
+                      file's, else the nominal rate)
   --silent-ms MS      a device is silent after this long (default 1000)";
 
 struct Args {
@@ -77,7 +79,8 @@ fn parse_args() -> Args {
         filter: Filter::any(),
         config: SnifferConfig::default(),
     };
-    let mut bus = BusTiming::default();
+    // The rates the board's CAN service chose (auto or fixed), for the load.
+    let mut bus = BusState::current().and_then(|s| s.mode).map(|m| BusTiming::of_mode(&m)).unwrap_or_default();
     let mut data_rate = None;
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -116,7 +119,11 @@ fn parse_args() -> Args {
             iface => a.iface = iface.to_owned(),
         }
     }
-    bus.data_bps = data_rate.unwrap_or(bus.nominal_bps);
+    if let Some(d) = data_rate {
+        bus.data_bps = d;
+    }
+    // A data rate below the nominal one is a classic bus: count at nominal.
+    bus.data_bps = bus.data_bps.max(bus.nominal_bps);
     a.config.bus = bus;
     a
 }

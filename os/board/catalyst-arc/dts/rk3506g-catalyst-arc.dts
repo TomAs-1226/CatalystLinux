@@ -208,9 +208,19 @@
  * RX on pin 6 (GPIO0_B4 = RM_IO12). rk3506.dtsi describes the controller as
  * classic CAN; the RK3576 driver runs the same controller in FD mode under
  * its "-canfd" name, which is what this board is for.
+ *
+ * The bit timing depends on the CAN clock, so it is stated here rather than
+ * left to rk3506.dtsi: 300 MHz (GPLL 1500 MHz / 5). The controller's
+ * prescaler is even, so a time quantum is n x 6.67 ns: 1 Mbit/s nominal and
+ * 2 and 5 Mbit/s data are exact, 8 Mbit/s is 7.89 Mbit/s (-1.3 %). No
+ * division of GPLL, V0PLL or V1PLL does better for 8 Mbit/s without losing
+ * 5 (see userland/crates/arc-can/src/busmode.rs). The driver turns on
+ * transmitter delay compensation above 2.2 Mbit/s by itself.
  */
 &can0 {
 	compatible = "rockchip,rk3506-canfd", "rockchip,rk3576-canfd";
+	assigned-clocks = <&cru CLK_CAN0>;
+	assigned-clock-rates = <300000000>;
 	pinctrl-names = "default";
 	pinctrl-0 = <&rm_io13_can0_tx &rm_io12_can0_rx>;
 	status = "okay";

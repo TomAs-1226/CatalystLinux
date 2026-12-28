@@ -10,6 +10,29 @@ A section starts `## <version>`, optionally `· <date>`. `### ` groups its
 lines; each line is a `- ` bullet, short and in plain words. Anything before
 the first section (this introduction) is not shown.
 
+## 1.8.0
+
+The Catalyst Arc as a real sensor board: its own IMU, CAN FD found by itself, a live dashboard, and Ghost that survives a hit.
+
+### Catalyst Arc
+- CAN finds the robot's bus by itself. At power on the Arc listens without sending and tries CAN FD at 8, 5 and 2 Mbit/s and classic 1 Mbit/s, and keeps the one it actually receives. `catalyst-status` shows it on a new `can-mode` line; `catalyst-can-set 1000000 5000000` pins a rate (pin one on a bench with only the Systemcore and the Arc).
+- The board's IMU is read for real: the new `lsm6ds3` library streams it from its hardware buffer.
+- Robot programs drive the real board: `arc-run run` uses CAN, the IMU, the digital lines, the LED and the ADC. A program that uses hardware its manifest does not list is refused before it starts.
+- A robot program at `/data/catalyst/autorun.arc` starts at power on again. It must be signed with a key under `/data/catalyst/arc-keys/`, or allowed unsigned by creating `/data/catalyst/arc-allow-unsigned`. `touch /data/catalyst/autorun.off` turns it off.
+- A live dashboard at `http://<the Arc's address>:5805`: IMU, CAN, temperature, CPU and memory, read-only. It loads nothing from the internet. Benchmarks on it are off unless the config turns them on.
+- `catalyst-bench` measures the board: NEON, AES, memory and the pose filter.
+- The CAN sniffer listens only: per-device rates, bus load (CAN FD frames counted at their real length), devices gone quiet, duplicate ids and the robot's heartbeat, with candump logs. The old motor gateway is gone.
+
+### Catalyst Ghost
+- `ghostd run` without a ghost name serves its pose and a heartbeat to the robot. FrcCatalyst's CatalystGhost uses that pose while the heartbeat is fresh, and carries on with the robot's own pose if the Arc goes quiet.
+- `ghostd` uses the Arc's own IMU, so a hit on the robot is seen. If the IMU is missing or busy, it carries on without it.
+- `ghostd calibrate` calibrates the flow sensor on the robot: push it, strafe it, spin it, and it prints the settings.
+
+### Fixed
+- The kernel's CAN driver never counted bus errors, so the error count always read 0.
+- The dashboard and its server, as first written, did not compile and could not find the IMU.
+- The tools to measure the IMU by hand are on the card (`spidev_test`, `devmem`); see `docs/telemetry/IMU上板测量.md`.
+
 ## 1.7.0
 
 The Catalyst Arc ready for the robot: CAN up from power on, Catalyst Ghost and robot programs on the card, and its health on one screen.
