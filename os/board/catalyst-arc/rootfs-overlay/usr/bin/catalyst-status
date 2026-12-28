@@ -65,7 +65,10 @@ can() {
 	[ -e "$R/sys/class/net/can0" ] || { echo none; return; }
 	if [ "$(first /sys/class/net/can0/operstate)" = down ]; then echo down; return; fi
 	run_ip -details -statistics link show can0 | awk '
-		/can (<[^>]*> )?state / { for (i = 1; i <= NF; i++) if ($i == "state") st = $(i + 1) }
+		/can (<[^>]*> )?state / {
+			for (i = 1; i <= NF; i++) if ($i == "state") st = $(i + 1)
+			if ($2 ~ /LISTEN-ONLY/) lo = 1
+		}
 		/^[ \t]*bitrate / { br = $2 }
 		/^[ \t]*dbitrate / { dbr = $2 }
 		/re-started bus-errors/ { getline; restarts = $1; buserr = $2 }
@@ -73,9 +76,36 @@ can() {
 			out = (st ? st : "up")
 			if (br) out = out " " br
 			if (dbr) out = out "/" dbr " FD"
+			if (lo) out = out " listen-only"
 			if (restarts != "") out = out ", " restarts " restarts, " buserr " bus errors"
 			print out
 		}'
+}
+
+# The mode the CAN service chose, from its state file (/run/catalyst/can):
+#   1000000/5000000 FD (auto, found)        auto found the robot's mode
+#   1000000 classic (fixed)                 pinned in /data/catalyst/can
+#   probing (listen-only, trying 1000000/8000000 FD)
+#   holding (listen-only, 1000000/8000000 FD, data rate not yet seen)
+can_mode() {
+	f="$R/run/catalyst/can"
+	[ -r "$f" ] || { echo none; return; }
+	key() { sed -n "s/^$1=//p" "$f" | head -n 1; }
+	phase=$(key phase)
+	br=$(key bitrate)
+	case "$(key mode)" in
+	fd) m="$br/$(key dbitrate) FD" ;;
+	classic) m="$br classic" ;;
+	*) m=off ;;
+	esac
+	case "$phase" in
+	found) echo "$m (auto, found)" ;;
+	fixed) echo "$m (fixed)" ;;
+	probing) echo "probing (listen-only, trying $m)" ;;
+	holding) echo "holding (listen-only, $m, data rate not yet seen)" ;;
+	off) echo off ;;
+	*) echo none ;;
+	esac
 }
 
 # The IMU, by its IIO devices' names (st_lsm6dsx: lsm6ds3tr-c_accel, _gyro).
@@ -104,7 +134,7 @@ ssh_state() {
 	fi
 }
 
-all="version uptime load temp memory data eth0 usb0 can imu m0 ssh"
+all="version uptime load temp memory data eth0 usb0 can can-mode imu m0 ssh"
 value() {
 	case "$1" in
 	version) v=$(version); echo "${v:-none}" ;;
@@ -115,6 +145,7 @@ value() {
 	data) data ;;
 	eth0 | usb0) iface "$1" ;;
 	can) can ;;
+	can-mode) can_mode ;;
 	imu) imu ;;
 	m0) m0 ;;
 	ssh) ssh_state ;;

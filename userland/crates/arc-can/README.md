@@ -21,10 +21,65 @@ src/
   heartbeat.rs  roboRIO / Systemcore Universal Heartbeat 解码
   sniff.rs      被动总线监听：解码、过滤、统计、负载、告警
   candump.rs    candump 日志格式读写（可回放进 sniffer）
-  socketcan.rs  socketcan 收发封装（canfd_frame）
+  socketcan.rs  socketcan 收发封装（canfd_frame，FD 帧、内核错误帧）
+  busmode.rs    总线模式（经典 / FD、速率）：ip 参数、解析 `ip -details -statistics`、状态文件
+  probe.rs      auto 模式：只听不发地找出机器人总线速率的状态机（纯逻辑，单元测试）
+  bin/catalyst-can-probe.rs  板上的 CAN 服务（catalyst-can）运行的程序
 examples/
   sniff.rs      监听 can0：逐帧打印或每秒刷新的设备表，可写 candump 日志
 ```
+
+## CAN FD 与总线模式（auto）
+
+Systemcore 的 CAN 口都支持 CAN FD：队伍可以把总线设成 1 Mbit/s 仲裁 + 5 或 8 Mbit/s
+数据段的 FD，或 1 Mbit/s 经典 CAN。Arc 默认 **auto**，开机自己找：
+
+1. `catalyst-can-probe` 依次把 can0 设成 1M/8M FD、1M/5M FD、1M/2M FD、1M 经典，每种
+   **listen-only**（不 ACK、不发错误帧、不发送）听 1 s，数合法帧（经典 / FD / 带 BRS 的 FD）
+   和错误（驱动计数 + 内核错误帧 + 接收错误计数器）。
+2. 某个 FD 候选收到 ≥ 3 帧带 BRS 的 FD 帧、错误 ≤ 2 %：数据段速率得到证明（速率错了 CRC
+   过不去），设成这个模式（不再 listen-only）。
+3. 只有经典帧时只能证明 1 Mbit/s 仲裁速率（FD 控制器在任何数据速率下都能读经典帧）：
+   继续 listen-only 地听（停在第一个能读的 FD 候选上 5 s），再试一轮。连续 3 轮经典候选
+   零错误、且一帧 FD 都没见过，才设成经典 CAN。
+4. 找到后每秒看一次计数；连续 3 秒错误超限（或 error-passive / bus-off）就回到 1。
+   总线安静（机器人关着）不算错，也不改变什么；探测阶段总线安静就一直循环等。
+
+在模式没确认之前 Arc 从不发送：错误模式下的节点会对每一帧发错误标志、毁掉别人的帧。
+固定设置跳过这一切：`catalyst-can-set 1000000 5000000`（FD）、`catalyst-can-set 1000000`
+（经典）、`catalyst-can-set auto`、`catalyst-can-set off`；存在 `/data/catalyst/can`。
+选了什么：`catalyst-status can-mode`（如 `1000000/5000000 FD (auto, found)`），程序里
+`BusState::current()`（读 `/run/catalyst/can`）；`examples/sniff` 默认用它算负载。
+
+**位时序**（RK3506 CAN 时钟 300 MHz，预分频只能是偶数，tq = n × 6.67 ns；`ip` 参数
+`sample-point 0.800 sjw 128 dsample-point 0.750 dsjw 16`，内核把 SJW 夹到相位段）：
+
+| 段 | 速率 | brp | tq/bit | 采样点 | SJW | 误差 |
+|----|------|-----|--------|--------|-----|------|
+| 仲裁 | 1 Mbit/s | 2 | 150 | 80.0 % | 30 | 0 |
+| 数据 | 2 Mbit/s | 10 | 15 | 73.3 % | 4 | 0 |
+| 数据 | 5 Mbit/s | 2 | 30 | 73.3 % | 8 | 0 |
+| 数据 | 8 Mbit/s | 2 | 19 | 73.6 % | 5 | −1.3 %（7.89 Mbit/s） |
+
+8 Mbit/s 用这个时钟做不出整数（150 MHz / 8 MHz = 18.75 tq），GPLL / V0PLL / V1PLL 的
+其它分频也做不到同时保住 5 Mbit/s。理论上最宽的 SJW（5 tq）能吸收（两次同步边沿之间
+最多 10 bit × 1.3 % ≈ 2.5 tq），但吃掉一半余量，所以 8 Mbit/s 只在探测真的读到无错的 BRS
+帧之后才会被选中；要长期跑 8 Mbit/s 请上板验证。收发器 TCAN3413：EMC 认证到 5 Mbit/s，
+"简单网络"可到 8 Mbit/s；环路延迟最大 180 ns（1.8 V I/O 时 210 ns），比 5 Mbit/s 的
+一个 bit（200 ns）还长，所以 2.2 Mbit/s 以上必须有发送延迟补偿（TDC）——`rk3576_can`
+驱动自己开，偏移取数据段采样点，不提供 `tdcv` / `tdco` 给 `ip` 设，所以不设。
+
+总线错误计数靠内核补丁 `os/board/catalyst-arc/linux/patches/0002-can-rk3576-count-bus-errors.patch`
+（原驱动对总线错误中断不计数，内核错误帧也不带类别位，socket 收不到）。
+
+### FD 帧
+
+`CanFrame::new_fd(id, data, brs)` 构造 FD 帧（≤ 64 字节，≤ 8 字节也是 FD）；`CanSocket`
+默认打开 `CAN_RAW_FD_FRAMES`，经典帧走 16 字节报文、FD 帧走 72 字节 `struct canfd_frame`，
+收到的 FD 帧带 `CANFD_FDF`（转发时仍按 FD 发）。`fd_frames()` 说内核是否接受 FD 帧；
+`receive_errors(true)` + `recv_rx` 也收内核错误帧。FD 载荷长度上线时取到下一个合法 DLC
+长度（`canfd_wire_len`：13 → 16），负载按这个长度算。接口在经典模式时发 FD 帧会被内核拒绝
+（`InvalidInput`）：经典总线上用 `frame_compact()`。
 
 ## FRC CAN 帧 ID 编码（29-bit）
 
@@ -79,10 +134,12 @@ FIRST 规范把 29 位扩展帧 ID 划分为 5 个字段：
 * **过滤**：`Filter::any().manufacturer(..).device_type(..).device_number(..).api_class(..).api_index(..).id_mask(id, mask)`，
   各项都要匹配。过滤只影响设备统计与输出；总线合计、负载、心跳按全部帧计算。
 * **统计**：每设备帧数、窗口内帧率（默认 1 s）、首次 / 最后出现、最后载荷、每个 API 的计数；
-  总线帧数、FD 帧数、负载（帧占线时间 / 窗口），并换算成 nominal 速率下的 bit/s。
-  经典帧按 67 + 8·n bit；FD 帧仲裁段按 nominal 速率、带 BRS 的数据段按 `data_bps`。
-  默认 1 Mbit/s、不计填充位（同 `canbusload`），`worst_case_stuffing` 可加上最坏情况填充位。
-  `data_bps` 默认等于 nominal，对更快的 FD 数据段会高估负载，请设成总线实际速率。
+  总线帧数、FD 帧数、BRS 帧数、负载（帧占线时间 / 窗口），并换算成 nominal 速率下的 bit/s。
+  经典帧按 67 + 8·n bit；FD 帧仲裁段（36 bit）与 ACK/EOF/IFS（12 bit）按 nominal 速率，
+  带 BRS 的数据段（ESI、DLC、数据、填充计数、CRC 17/21 及其固定填充位、CRC 界定符）按 `data_bps`，
+  数据长度取上线时的 DLC 长度。默认 1 Mbit/s、不计填充位（同 `canbusload`），
+  `worst_case_stuffing` 可加上最坏情况填充位。`data_bps` 默认等于 nominal，对更快的 FD 数据段
+  会高估负载，请设成总线实际速率：`BusTiming::of_mode(&mode)`，或 `BusState::current()` 读板上选定的模式。
 * **告警**（`Alert`，开始时报一次，恢复时再报一次）：
   * `Silent` / `Returned`：设备出现过后超过 `silent_after_us`（默认 1 s）没有帧 / 又回来了。
     没有新帧时要定期调用 `check(now)` 才能发现。
@@ -130,7 +187,8 @@ cargo run --example sniff -- --help                      # 全部选项
 ```
 
 只读也会 ACK：CAN 控制器在正常模式下会应答总线上的帧。连这也不想要时，把接口设成只听：
-`ip link set can0 type can bitrate 1000000 listen-only on`。
+`ip link set can0 type can bitrate 1000000 dbitrate 5000000 fd on listen-only on`
+（auto 探测阶段就是这样）。
 
 ## 用法（传感器帧）
 
@@ -155,21 +213,22 @@ candump can0
 
 # 发送 Team Use 传感器姿态帧（设备类型 10 / 厂商码 8 / class 1 / index 0 / dev 0，f32 载荷 12 字节）
 # ID = (10<<24)|(8<<16)|(1<<10)|(0<<6)|0 = 0x0A08_0400
-cansend can0 0A080400#0000C441000000000000B442
+cansend can0 0A080400##10000C441000000000000B442   # ## = FD，1 = BRS
 
 # 监听示例（解析并打印每帧）
 cargo run --example sniff -- can0
 ```
 
 > 上例载荷 `0000C441` = 24.5f、`00000000` = 0.0f、`0000B442` = 90.0f（小端），
-> 即 pitch=24.5°、roll=0°、yaw=90°。CAN FD 12 字节帧需 `can0` 已配置 FD 位时序。
+> 即 pitch=24.5°、roll=0°、yaw=90°。CAN FD 12 字节帧需 `can0` 在 FD 模式（auto 找到 FD 总线，
+> 或 `catalyst-can-set 1000000 5000000`）；用 `cansend can0 0A080400##1<data>` 发带 BRS 的 FD 帧。
 
 ## 构建
 
 ```sh
 # 板子 / aarch64 Linux 上
 cargo build -p arc-can
-cargo test  -p arc-can   # ID / 帧 / 心跳 / sniffer / candump 单元测试（纯计算，不需要 CAN 硬件）
+cargo test  -p arc-can   # ID / 帧 / 心跳 / sniffer / candump / 总线模式 / 探测状态机单元测试（纯计算，不需要 CAN 硬件）
 ```
 
 ## 协议来源与说明

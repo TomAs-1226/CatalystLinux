@@ -205,6 +205,40 @@ mod tests {
     }
 
     #[test]
+    fn fd_frames_of_every_kind_round_trip() {
+        use crate::socketcan::CANFD_ESI;
+        // 64 bytes, BRS and ESI: flag digit 7 (BRS | ESI | FDF).
+        let data: Vec<u8> = (0..64).collect();
+        let mut big = CanFrame::new_fd(0x1FFF_FFFF, &data, true);
+        big.flags |= CANFD_ESI;
+        let line = format(1, "can0", &big);
+        assert!(line.contains("1FFFFFFF##7000102"), "{line}");
+        assert!(line.ends_with("3D3E3F"));
+        assert_eq!(parse(&line).unwrap().frame, big);
+        // FD without BRS (flag 4 = FDF only), and an empty FD frame.
+        for f in [CanFrame::new_fd(0x0A08_0400, &[0xAB; 20], false), CanFrame::new_fd(5, &[], true)] {
+            let back = parse(&format(0, "can0", &f)).unwrap().frame;
+            assert_eq!(back, f);
+            assert!(back.is_fd());
+        }
+        assert_eq!(format(0, "can0", &CanFrame::new_fd(5, &[], false)), "(0.000000) can0 00000005##4");
+    }
+
+    #[test]
+    fn can_utils_fd_lines_parse() {
+        // As can-utils' candump -l writes them (flags without FDF, as older
+        // kernels report), and with dots, as cansend takes them.
+        let l = parse("(1700000000.000001) can0 0A080400##1000102030405060708090A0B").unwrap();
+        assert_eq!((l.frame.len, l.frame.flags), (12, CANFD_BRS | CANFD_FDF));
+        let l = parse("(1.0) can0 123##0.11.22.33").unwrap();
+        assert_eq!((l.frame.id, l.frame.len, l.frame.flags), (0x123, 3, CANFD_FDF));
+        assert!(l.frame.is_fd(), "an FD frame without BRS is still FD");
+        // More than 64 bytes is not CAN FD.
+        assert!(parse(&format!("(1.0) can0 123##1{}", "00".repeat(65))).is_err());
+        assert!(parse("(1.0) can0 123##G00").is_err());
+    }
+
+    #[test]
     fn other_tools_lines_parse() {
         let l = parse("(1.5) vcan0 123#R extra words").unwrap();
         assert_eq!((l.ts_us, l.frame.id, l.frame.len), (1_500_000, 0x123, 0));

@@ -1,0 +1,46 @@
+From: Catalyst Arc <arc@catalyst>
+Date: Sun, 27 Dec 2026 23:30:00 +0800
+Subject: [PATCH] can: rk3576: count bus errors, and report them to sockets
+
+rk3576_can_err() is called for every bus error interrupt (BUS_ERR_INT is
+never masked), but counted none of them: `ip -details -statistics` showed
+"bus-errors 0" and "RX errors 0" on a bus full of errors, and the error
+frame it queued carried no class bit, so can-raw delivered it to no
+socket, whatever its error filter.
+
+Count each in can_stats.bus_error and rx_errors, and mark the error frame
+CAN_ERR_PROT | CAN_ERR_BUSERROR, as other SocketCAN drivers do. The Arc's
+CAN service (catalyst-can-probe) uses these to tell a wrong bit rate from
+a right one while it listens for the robot's mode, and catalyst-status
+shows the count.
+
+Against armbian/linux-rockchip 05cf3e64.
+
+Signed-off-by: Catalyst Arc <arc@catalyst>
+---
+ drivers/net/can/rockchip/rk3576_can.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+--- a/drivers/net/can/rockchip/rk3576_can.c
++++ b/drivers/net/can/rockchip/rk3576_can.c
+@@ -945,6 +945,18 @@
+ 		cf->data[7] = rxerr;
+ 	}
+ 
++	/* A protocol error on the bus (bit, stuff, form, CRC, ACK): count it
++	 * where `ip -statistics` shows it, and say so in the error frame so a
++	 * socket with an error filter receives it (one with no class bit is
++	 * dropped by can-raw).
++	 */
++	if (isr & BUS_ERR_INT) {
++		rcan->can.can_stats.bus_error++;
++		stats->rx_errors++;
++		if (likely(skb))
++			cf->can_id |= CAN_ERR_PROT | CAN_ERR_BUSERROR;
++	}
++
+ 	if (isr & BUS_OFF_INT) {
+ 		rcan->can.state = CAN_STATE_BUS_OFF;
+ 		rcan->can.can_stats.bus_off++;
+-- 
+2.43.0

@@ -121,7 +121,7 @@ button, the LED and the USB-C port only).
 | USB-C | OTG0, device | A network adapter (the Arc at 192.168.7.1, DHCP gives the computer 192.168.7.2) and a serial console (`ttyGS0`), together by default. Change it with `catalyst-usb both\|network\|serial\|off`. |
 | USB-A | OTG1, host, VBUS always on | Drivers for drives, USB serial adapters and USB Ethernet are modules, loaded when a device is plugged in. |
 | Ethernet | LAN8720A on RMII1, PHY address 0, 50 MHz reference from the PHY (`clock_in_out = "input"`) | `eth0`: DHCP, or 10.TE.AM.78 with no DHCP server (the team number goes in `/data/catalyst/robot`). |
-| CAN FD | CAN0 on RM_IO13 (TX, pin 5) and RM_IO12 (RX, pin 6) | `can0`, in the controller's FD mode. Bring it up with, for example, `ip link set can0 type can bitrate 1000000 dbitrate 5000000 fd on && ip link set can0 up`. |
+| CAN FD | CAN0 on RM_IO13 (TX, pin 5) and RM_IO12 (RX, pin 6), TI TCAN3413 transceiver, 300 MHz CAN clock | `can0`, up from boot in the robot's mode: `auto` listens, sending nothing, in 1 Mbit/s CAN FD with an 8, 5 or 2 Mbit/s data phase and in 1 Mbit/s classic CAN, and sets the one the robot's traffic proves. Pin a mode with `catalyst-can-set 1000000 5000000` (or `1000000` for classic); `catalyst-status can-mode` shows what was chosen. 8 Mbit/s runs at 7.89 Mbit/s (the clock cannot make 8 exactly); 2 and 5 are exact. |
 | IMU | LSM6DS3TR-C on SPI1 (RM_IO26–28), CS GPIO1_C0, INT GPIO1_C1 | `st_lsm6dsx` (IIO: `/sys/bus/iio/devices/`), loaded at boot. |
 | FLOW header | SPI1, CS GPIO0_A0, INT GPIO0_A1 | `/dev/spidev1.1`, plus the GPIO line `FLOW_INT`. |
 | Qwiic | I2C0 on RM_IO24/25, 400 kHz | `/dev/i2c-0`. |
@@ -215,7 +215,9 @@ to need a change:
 - **CAN FD.** Rockchip's `rk3506.dtsi` names the controller classic CAN. The
   Arc uses the same driver's FD mode (`rockchip,rk3576-canfd`). Rockchip's
   own boards for this chip do not, so FD mode on the RK3506 is the Arc's
-  assumption.
+  assumption. The bus errors `ip -statistics` reports, and the automatic
+  choice of rates, rely on the kernel patch that makes the driver count
+  them (`linux/patches/0002`): check that a wrong rate shows errors.
 - **The SD card-detect polarity.** Linux does not use the detect switch.
   `SD_DET` can be read as a GPIO to find its polarity.
 
