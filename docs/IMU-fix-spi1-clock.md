@@ -19,14 +19,36 @@ SPI1 的 **spiclk 时钟 gate 没有被使能/锁定**。具体链路：
 > compatible（见 `arc-1.7.0-report.md` 2.1 #2）。那个补丁里唯一有效的部分是
 > `runtime_resume` 的 `return ret` 修复（spiclk 使能失败时不再吞错）。
 
-## 板上实测证据（2026-12-27）
+## 板上实测证据
 
-- 手动 `devmem 0xff9a0830 32 0x00003000` 使能 `CLK_SPI1`/`PCLK_SPI1` 的 gate
-  （CRU CLKGATE_CON(12)，bit13=clk_spi1, bit12=pclk_spi1）后，IMU 立即通过内核
-  IIO 驱动正常读出：
-  - `iio:device1` = lsm6ds3tr-c_gyro，`iio:device2` = lsm6ds3tr-c_accel
-  - 加速度 Z ≈ +9.8 m/s²（平放重力）、X/Y ≈ 0、陀螺仪 ≈ 0（静止）——物理意义完全正确
-- 重启后无干预又回到 whoami=0x00 → 是系统性、每次启动都发生的 bug，不是偶发。
+### 2026-12-27（早期）
+- 手动使能 `CLK_SPI1`/`PCLK_SPI1` gate 后 IMU 立即读出，加速度 Z ≈ +9.8 m/s²。
+- 重启后无干预又回到 whoami=0x00 → 系统性、每次启动都发生。
+
+### 2026-12-28（1.8.0 镜像，决定性复现）
+
+在 `arc-v1.8.0` pre-release 镜像上完整复现并坐实根因：
+
+1. **dmesg 铁证**：`st_lsm6dsx_spi spi1.0: unsupported whoami [00]`
+   —— 驱动已 probe 到 IMU，但 SPI 读 WHO_AM_I 返回 0x00。
+2. **时钟 gate 状态**：`devmem 0xff9a0830 32` → `0x0000BFFF`，
+   即 `CLKGATE_CON(12)` 的 bit13(clk_spi1) 和 bit12(pclk_spi1) 都是 1 = **gate 关闭**。
+3. **开 gate（正确写法）**：`devmem 0xff9a0830 32 0x30000000`（高 16 位 = 写掩码，
+   低 16 位 = 值 0，即清 bit12/13）→ 读回 `0x00008FFF`，bit12/13 变 0 = 使能。
+   > 注意：早期记录里的 `0x00003000` 是错误写法（没动 bit12/13）；正确是
+   > `0x30000000`（HIWORD_MASK 语义）。
+4. **重新绑定 SPI 驱动触发 IMU 重新 probe**：
+   ```sh
+   echo ff130000.spi > /sys/bus/platform/drivers/rockchip-spi/unbind
+   echo ff130000.spi > /sys/bus/platform/drivers/rockchip-spi/bind
+   ```
+5. **IMU 立即出现**：`iio:device1 = lsm6ds3tr-c_gyro`、`iio:device2 = lsm6ds3tr-c_accel`。
+6. **数据物理意义验证**（scale：accel 0.000598205，gyro 0.000152716）：
+   - 加速度 raw：X=-4481, Y=503, Z=17238 → 换算 X=-2.68, Y=+0.30, **Z=+10.31 m/s²**（重力，板略倾）
+   - 陀螺 raw：X=245, Y=-584, Z=-536 → ≈ 0.037/-0.089/-0.082 rad/s（静止，正确）
+
+结论：1.8.0 镜像**未包含**此设备树修复，故 IMU 每次开机 whoami=0x00；本 1.8.1
+修复（`assigned-clocks` 锁 spiclk）正是让时钟从 probe 起就被 mux+使能+锁存的治本方案。
 
 ## 治本修复
 
