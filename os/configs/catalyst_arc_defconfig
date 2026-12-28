@@ -111,6 +111,8 @@ BR2_PACKAGE_CATALYST_CAN_PROBE=y
 BR2_PACKAGE_CATALYST_CPU=y
 # catalyst-ledd: status-LED state machine + programmable BOOT-button events.
 BR2_PACKAGE_CATALYST_LEDD=y
+# catalyst-demo: benchmark + sensor fusion published to NetworkTables.
+BR2_PACKAGE_CATALYST_DEMO=y
 # arc-jobs: background jobs the robot program calls over NetworkTables.
 BR2_PACKAGE_CATALYST_ARC_JOBS=y
 # The Cortex-M0 firmware (firmware/m0) and the module that loads and starts it.

@@ -1,0 +1,20 @@
+[package]
+name = "catalyst-demo"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Catalyst Arc demo: runs the benchmark suite and live sensor fusion, publishing everything to NetworkTables under /Catalyst/Demo"
+
+[[bin]]
+name = "catalyst-demo"
+path = "src/main.rs"
+
+[dependencies]
+# NT4 publishing into /Catalyst/ for AdvantageScope / Shuffleboard / FrcCatalyst.
+catalyst-nt = { workspace = true }
+# The performance suite: NEON FMA/DSP, AES (hw crypto-v4 vs sw), memory BW,
+# fusion latency, 3-core speedup.
+benchmark = { workspace = true }
+# Sensor fusion: fuse IMU + flow + AprilTag into a pose.
+sensor-merge = { workspace = true }
+imu-fusion = { workspace = true }

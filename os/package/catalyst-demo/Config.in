@@ -1,0 +1,15 @@
+config BR2_PACKAGE_CATALYST_DEMO
+	bool "catalyst-demo"
+	depends on BR2_PACKAGE_HOST_RUSTC_TARGET_ARCH_SUPPORTS
+	select BR2_PACKAGE_HOST_RUSTC
+	help
+	  catalyst-demo (userland/apps/demo): the Arc showing itself off.
+
+	  Runs the benchmark suite (NEON FMA/DSP, AES hardware-vs-software,
+	  memory bandwidth, fusion latency, 3-core speedup) and live sensor
+	  fusion, publishing everything to NetworkTables under
+	  /Catalyst/Demo/... for AdvantageScope, Shuffleboard or FrcCatalyst.
+
+	  No GPU and no display on this board: the "rendering" is the
+	  NetworkTables stream itself. Number crunching is NEON SIMD on the
+	  three Cortex-A7s.

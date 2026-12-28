@@ -42,6 +42,8 @@ members = [
     "crates/arc-cpu",
     # The Arc's background job service: work FrcCatalyst offloads over NT.
     "apps/arc-jobs",
+    # catalyst-demo: benchmark + sensor fusion published to NetworkTables.
+    "apps/demo",
 ]
 
 [workspace.package]
