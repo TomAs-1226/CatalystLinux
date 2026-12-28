@@ -103,6 +103,8 @@ BR2_PACKAGE_HOST_RUSTC=y
 BR2_PACKAGE_CATALYST_ARC_RUN=y
 # Catalyst Ghost (ghostd): off until /data/catalyst/ghostd.conf turns it on.
 BR2_PACKAGE_CATALYST_GHOSTD=y
+# The Cortex-M0 firmware (firmware/m0) and the module that loads and starts it.
+BR2_PACKAGE_CATALYST_ARC_M0=y
 
 # --- the card ---
 BR2_TARGET_ROOTFS_EXT2=y

@@ -1,0 +1,14 @@
+# Cross-check: the M0 firmware's C codec against userland/crates/m0-link.
+# Not part of the userland workspace (it lives next to the firmware and only
+# runs from firmware/m0/build.sh --test).
+[package]
+name = "m0-xcheck"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "MIT"
+
+[dependencies]
+m0-link = { path = "../../../../userland/crates/m0-link" }
+
+[workspace]

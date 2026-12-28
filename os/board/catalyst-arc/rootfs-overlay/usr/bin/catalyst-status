@@ -89,11 +89,12 @@ imu() {
 }
 
 # The M0's link: the AMP driver, and rpmsg devices if its firmware answered.
+# The M0 firmware's state, from its loader (catalyst-arc-m0.ko, firmware/m0).
 m0() {
-	amp=no
-	[ -e "$R/sys/rk_amp/boot_cpu" ] && amp=yes
+	st=$(cat "$R/sys/bus/platform/devices/fff84000.mcu/state" 2>/dev/null)
+	[ -n "$st" ] || st="no loader"
 	rp=$(ls "$R"/dev/rpmsg* 2>/dev/null | wc -l)
-	echo "amp driver $amp, $rp rpmsg devices"
+	echo "$st, $rp rpmsg devices"
 }
 
 ssh_state() {

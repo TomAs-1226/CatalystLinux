@@ -68,6 +68,9 @@ cp -r "$HERE/os" "$BUILD/os"
 # from its Rust workspace. Never its target/ (gigabytes of host builds).
 rm -rf "$BUILD/userland"
 rsync -a --exclude target --exclude .git "$HERE/userland/" "$BUILD/userland/"
+# ...and firmware/: the M0 firmware and its loader (package catalyst-arc-m0).
+rm -rf "$BUILD/firmware"
+rsync -a --exclude build --exclude .deps --exclude target "$HERE/firmware/" "$BUILD/firmware/"
 chmod +x "$BUILD/os/board/catalyst-arc/"*.sh
 
 BR=(make -C "$BUILD/buildroot-$BUILDROOT_VERSION" O="$OUTPUT" BR2_EXTERNAL="$BUILD/os")

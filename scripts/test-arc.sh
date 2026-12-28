@@ -40,7 +40,7 @@ fi
 # --- 2. catalyst-status on a made-up board ---
 R="$T/root"
 mkdir -p "$R/etc/catalyst" "$R/proc" "$R/sys/class/thermal/thermal_zone0" \
-	"$R/sys/class/net/eth0" "$R/sys/class/net/can0" "$R/sys/rk_amp" "$R/ip" \
+	"$R/sys/class/net/eth0" "$R/sys/class/net/can0" "$R/sys/bus/platform/devices/fff84000.mcu" "$R/ip" \
 	"$R/sys/bus/iio/devices/iio:device0" "$R/sys/bus/iio/devices/iio:device1" \
 	"$R/sys/bus/iio/devices/iio:device2" "$R/dev"
 printf 'version=1.7.0-arc\nbuild=1\n' >"$R/etc/catalyst/version"
@@ -64,7 +64,8 @@ printf '%s\n' \
 echo lsm6ds3tr-c_accel >"$R/sys/bus/iio/devices/iio:device0/name"
 echo lsm6ds3tr-c_gyro >"$R/sys/bus/iio/devices/iio:device1/name"
 echo ff4e8000.adc >"$R/sys/bus/iio/devices/iio:device2/name"
-touch "$R/sys/rk_amp/boot_cpu" "$R/dev/rpmsg_ctrl0"
+echo linked >"$R/sys/bus/platform/devices/fff84000.mcu/state"
+touch "$R/dev/rpmsg_ctrl0"
 
 cat >"$T/want" <<'EOF'
 version: 1.7.0-arc
@@ -77,7 +78,7 @@ eth0: up 10.58.5.78/8
 usb0: none
 can: ERROR-ACTIVE 1000000, 2 restarts, 5 bus errors
 imu: lsm6ds3tr-c_accel lsm6ds3tr-c_gyro
-m0: amp driver yes, 1 rpmsg devices
+m0: linked, 1 rpmsg devices
 ssh: on
 EOF
 CATALYST_STATUS_ROOT="$R" sh "$OV/usr/bin/catalyst-status" >"$T/got" 2>"$T/err" || true
