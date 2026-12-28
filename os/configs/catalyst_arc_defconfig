@@ -113,6 +113,8 @@ BR2_PACKAGE_CATALYST_CPU=y
 BR2_PACKAGE_CATALYST_LEDD=y
 # catalyst-demo: benchmark + sensor fusion published to NetworkTables.
 BR2_PACKAGE_CATALYST_DEMO=y
+# catalyst-nt-web: the board's own NT4 server (5810) and the demo page (5806).
+BR2_PACKAGE_CATALYST_NT_WEB=y
 # arc-jobs: background jobs the robot program calls over NetworkTables.
 BR2_PACKAGE_CATALYST_ARC_JOBS=y
 # The Cortex-M0 firmware (firmware/m0) and the module that loads and starts it.

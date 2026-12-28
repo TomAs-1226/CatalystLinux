@@ -12,6 +12,12 @@ the first section (this introduction) is not shown.
 
 ## 1.8.2
 
+A page for the demo on the board itself, the demo running at boot, and a redrawn status page.
+
+### New
+- `catalyst-nt-web`, on by default: the board's own NetworkTables 4.1 server on port 5810, and a page at `http://<the Arc's address>:5806` that shows `/Catalyst/Demo` live: benchmark results, the fused pose, velocity, health, the six IMU axes with short graphs, and the summary. It loads nothing from the internet. AdvantageScope can connect to the Arc's 5810 too.
+- `catalyst-demo` now starts at boot and publishes to it. Its benchmarks run once about 30 s after boot and then every 10 minutes (`/data/catalyst/demo.conf`), off ghostd's core, and skip the 3-core test while ghostd runs. It reconnects by itself when the server goes away, and its IMU values are now scaled to m/s² and rad/s.
+
 ### Changed
 - The status page at `http://<arc>:5805/` is redrawn in the Bezel style: an overall health colour with a badge per subsystem (link, IMU, CAN, temperature, resources), big numbers for the CPU, temperature, memory, IMU axes, fused pose and CAN rate, a pose trail, the benchmark results as tiles, and a layout that fits a phone. It reconnects by itself after 5 s without data.
 

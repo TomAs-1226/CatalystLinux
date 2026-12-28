@@ -236,7 +236,13 @@ impl Publisher {
     /// Connect to the robot's NetworkTables server at `address` (a robot IP or
     /// host name) and start publishing as `client_name` under `/Catalyst/`.
     pub fn connect(address: &str, client_name: &str) -> Result<Publisher, String> {
-        let addr = (address, PORT)
+        Publisher::connect_to(address, PORT, client_name)
+    }
+
+    /// [`Publisher::connect`] to a server on another port than NT4's 5810
+    /// (a test server, or one behind a port forward).
+    pub fn connect_to(address: &str, port: u16, client_name: &str) -> Result<Publisher, String> {
+        let addr = (address, port)
             .to_socket_addrs()
             .map_err(|_| format!("cannot resolve {address}"))?
             .next()
@@ -248,7 +254,7 @@ impl Publisher {
         stream.set_read_timeout(Some(Duration::from_secs(3))).ok();
         stream.set_write_timeout(Some(Duration::from_secs(3))).ok();
 
-        let mut req = format!("ws://{address}:{PORT}/nt/{client_name}")
+        let mut req = format!("ws://{address}:{port}/nt/{client_name}")
             .into_client_request()
             .map_err(|e| e.to_string())?;
         req.headers_mut()

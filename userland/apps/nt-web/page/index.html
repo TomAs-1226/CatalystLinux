@@ -1,0 +1,463 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>Catalyst Arc · demo</title>
+<style>
+/* Bezel, dark (bezel_tokens, Bezel's own colours). Everything is inline:
+   the board serves this page with no internet behind it. */
+:root {
+  --bezel-ground: #0b0c0e;
+  --bezel-surface1: #16181b;
+  --bezel-surface2: #1f2226;
+  --bezel-surface3: #2a2e33;
+  --bezel-meter: #24272c;
+  --bezel-ink: #eef0f2;
+  --bezel-dim: #9aa1a8;
+  --bezel-faint: #5d646b;
+  --bezel-signal: #ff5b1f;
+  --bezel-on-signal: #1a0a02;
+  --bezel-ice: #cfe0ee;
+  --bezel-on-ice: #0e2233;
+  --bezel-sans: "Google Sans Flex", "Google Sans", "Roboto Flex", system-ui, sans-serif;
+  --bezel-code: "Google Sans Code", "Roboto Mono", ui-monospace, monospace;
+
+  /* Detent springs as CSS (css_easing). snappy: duration 0.5 bounce 0.15
+     (release, the island growing); effects: M3 default effects (colour,
+     opacity; never bounces); settle: WWDC18 pip (a value travelling). */
+  --ease-snappy: linear(0, 0.0057 1.2%, 0.023 2.5%, 0.0521 3.9%, 0.0953 5.5%, 0.1362 6.8%, 0.1878 8.3%, 0.4129 14.4%, 0.5178 17.4%, 0.6153 20.5%, 0.7 23.6%, 0.7713 26.7%, 0.8298 29.8%, 0.8794 33.1%, 0.9186 36.5%, 0.9499 40.2%, 0.9738 44.3%, 0.9905 48.9%, 1.0008 54.2%, 1.0063 65.4%, 1);
+  --dur-snappy: 0.729s;
+  --ease-crit: linear(0, 0.0052 1.1%, 0.0193 2.2%, 0.045 3.5%, 0.0809 4.9%, 0.1585 7.4%, 0.3667 13.4%, 0.4649 16.4%, 0.559 19.6%, 0.6407 22.8%, 0.712 26.1%, 0.7726 29.5%, 0.823 33%, 0.8662 36.8%, 0.904 41.2%, 0.9337 46%, 0.9567 51.4%, 0.9739 57.7%, 0.9851 64.6%, 0.9926 73%, 1);
+  --dur-effects: 0.239s;
+  --dur-settle: 0.609s;
+
+  /* Tile: radius 32, padding 24, 14 apart (bezel_component tile). Inner
+     corners are concentric: 32 - 24 = 8. */
+  --r-tile: 32px;
+  --pad: 24px;
+  --gap: 14px;
+  --r-inner: 8px;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bezel-ground); color: var(--bezel-ink); }
+body {
+  font-family: var(--bezel-sans);
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+  min-height: 100vh;
+  padding: 92px max(16px, env(safe-area-inset-right)) 48px max(16px, env(safe-area-inset-left));
+}
+
+/* The top island: where the connection state lives. Drawn solid with its
+   1 px rim (Bezel's reduced-transparency glass), over the plain ground. */
+.island {
+  position: fixed; top: 18px; left: 50%; z-index: 2;
+  transform: translateX(-50%);
+  display: flex; align-items: center; gap: 12px;
+  height: 48px; min-width: 48px; padding: 0 22px 0 18px;
+  border-radius: 24px;
+  background: var(--bezel-surface2);
+  border: 1px solid rgba(238, 240, 242, 0.14);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+  font-family: var(--bezel-code); font-size: 15px; color: var(--bezel-ink);
+  white-space: nowrap;
+  transition: transform var(--dur-snappy) var(--ease-snappy);
+}
+.island.pulse { transform: translateX(-50%) scale(1.04); transition: none; }
+.dot {
+  width: 10px; height: 10px; border-radius: 5px; flex: none;
+  background: var(--bezel-faint);
+  transition: background-color var(--dur-effects) var(--ease-crit);
+}
+.island[data-state="live"] .dot { background: var(--bezel-ice); }
+.island[data-state="waiting"] .dot { background: var(--bezel-dim); }
+
+main { max-width: 1160px; margin: 0 auto; }
+header { margin: 0 4px 22px; }
+h1 { margin: 0; font-size: clamp(30px, 5vw, 44px); font-weight: 500; letter-spacing: -0.01em; }
+.label {
+  font-family: var(--bezel-code); font-size: 14px; color: var(--bezel-dim);
+  text-transform: lowercase; letter-spacing: 0.02em;
+}
+header .label { margin-top: 6px; }
+h2 { margin: 30px 4px 12px; }
+
+.grid { display: grid; gap: var(--gap); grid-template-columns: repeat(12, minmax(0, 1fr)); }
+.tile {
+  background: var(--bezel-surface1);
+  border-radius: var(--r-tile);
+  padding: var(--pad);
+  min-width: 0;
+  transition: opacity var(--dur-effects) var(--ease-crit), transform var(--dur-snappy) var(--ease-snappy);
+}
+.tile.fresh { opacity: 0; transform: translateY(8px); }
+.tile .label { display: block; margin-bottom: 10px; }
+.span-12 { grid-column: span 12; }
+.span-6 { grid-column: span 6; }
+.span-3 { grid-column: span 3; }
+.span-4 { grid-column: span 4; }
+
+.summary { font-size: 19px; line-height: 1.45; overflow-wrap: anywhere; }
+
+.trio { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.big { font-size: clamp(34px, 5.2vw, 56px); line-height: 1.05; font-weight: 500; letter-spacing: -0.02em; overflow-wrap: anywhere; }
+.mid { font-size: clamp(26px, 3.4vw, 38px); line-height: 1.1; font-weight: 500; overflow-wrap: anywhere; }
+.val { transition: color var(--dur-effects) var(--ease-crit); }
+.unit { font-family: var(--bezel-code); font-size: 13px; color: var(--bezel-dim); margin-top: 6px; text-transform: lowercase; }
+.stale .val, .val.stale { color: var(--bezel-faint); }
+
+.chip {
+  display: inline-flex; align-items: center; height: 32px; padding: 0 14px;
+  border-radius: 16px;
+  font-family: var(--bezel-code); font-size: 14px;
+  background: var(--bezel-surface3); color: var(--bezel-dim);
+  transition: background-color var(--dur-effects) var(--ease-crit), color var(--dur-effects) var(--ease-crit);
+}
+.chip.on { background: var(--bezel-ice); color: var(--bezel-on-ice); }
+
+.spark {
+  display: block; width: 100%; height: 56px; margin-top: 14px;
+  border-radius: var(--r-inner); background: var(--bezel-meter);
+}
+
+.bench .mid { font-size: clamp(26px, 3.2vw, 40px); }
+.empty { color: var(--bezel-dim); font-size: 16px; padding: 4px 4px 0; }
+.note { color: var(--bezel-dim); font-size: 14px; margin-top: 8px; }
+
+@media (max-width: 900px) {
+  .span-3 { grid-column: span 6; }
+  .span-4 { grid-column: span 6; }
+  .span-6 { grid-column: span 12; }
+}
+@media (max-width: 560px) {
+  :root { --pad: 20px; --r-tile: 28px; }
+  body { padding-top: 84px; }
+  .span-3, .span-4 { grid-column: span 12; }
+  .trio { gap: 8px; }
+}
+/* The calm version: no overshoot, no movement, changes land at once. */
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+  .tile.fresh { transform: none; }
+}
+</style>
+</head>
+<body>
+<div class="island" id="island" data-state="connecting" role="status" aria-live="polite">
+  <span class="dot" aria-hidden="true"></span><span id="status">connecting</span>
+</div>
+<main>
+  <header>
+    <h1>Catalyst Arc</h1>
+    <div class="label" id="where">/catalyst/demo · networktables 4.1</div>
+  </header>
+
+  <div class="grid">
+    <section class="tile span-12" id="t-summary">
+      <span class="label">summary</span>
+      <div class="summary val" id="summary">—</div>
+    </section>
+
+    <section class="tile span-6" id="t-pose">
+      <span class="label">fused pose</span>
+      <div class="trio">
+        <div><div class="big val" id="pose-x">—</div><div class="unit">x · m</div></div>
+        <div><div class="big val" id="pose-y">—</div><div class="unit">y · m</div></div>
+        <div><div class="big val" id="pose-t">—</div><div class="unit">θ · °</div></div>
+      </div>
+      <div class="note" id="pose-rad"></div>
+    </section>
+
+    <section class="tile span-3" id="t-vel">
+      <span class="label">velocity</span>
+      <div class="mid val" id="vel-x">—</div><div class="unit">vx · m/s</div>
+      <div class="mid val" id="vel-y">—</div><div class="unit">vy · m/s</div>
+      <div class="mid val" id="vel-w">—</div><div class="unit">ω · rad/s</div>
+    </section>
+
+    <section class="tile span-3" id="t-health">
+      <span class="label">health</span>
+      <span class="chip" id="health-ok">no data</span>
+      <div class="mid val" id="health-pos" style="margin-top:14px">—</div><div class="unit">position σ · m</div>
+      <div class="mid val" id="health-head">—</div><div class="unit">heading σ · °</div>
+    </section>
+  </div>
+
+  <h2 class="label">imu · last 12 s</h2>
+  <div class="grid" id="imu"></div>
+
+  <h2 class="label" id="bench-head">benchmarks</h2>
+  <div class="grid bench" id="bench"></div>
+  <div class="empty" id="bench-empty">No results yet. catalyst-demo runs the suite about 30 s after it starts, then every 10 minutes.</div>
+</main>
+
+<script>
+'use strict';
+(function () {
+  const PREFIX = '/Catalyst/Demo/';
+  const AXES = ['AccelX', 'AccelY', 'AccelZ', 'GyroX', 'GyroY', 'GyroZ'];
+  const HISTORY = 120; // 12 s at catalyst-demo's 10 Hz
+  // catalyst-demo publishes bare doubles; the units are the benchmark crate's.
+  const BENCH = {
+    neon_fma_gflops: ['neon fma', 'GFLOPS'],
+    fma_gflops_scalar: ['scalar fma', 'GFLOPS'],
+    dsp_biquad: ['dsp biquad', 'ms'],
+    aes_hw: ['aes · hardware', 'MB/s'],
+    aes_kernel_sw: ['aes · kernel', 'MB/s'],
+    aes_sw: ['aes · software', 'MB/s'],
+    mem_bw: ['memory bandwidth', 'GB/s'],
+    fusion_latency: ['fusion step', 'ms'],
+    multicore_speedup: ['3-core speedup', '×'],
+  };
+  const ORDER = Object.keys(BENCH);
+
+  const $ = (id) => document.getElementById(id);
+  const island = $('island');
+  const statusText = $('status');
+
+  function setText(el, s) {
+    if (el.textContent !== s) el.textContent = s;
+  }
+  function fmt(v, digits) {
+    return typeof v === 'number' && isFinite(v) ? v.toFixed(digits) : '—';
+  }
+  function el(tag, cls, text) {
+    const e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+  // A tile that appears with its first value rises in on the snappy spring.
+  function reveal(tile) {
+    tile.classList.add('fresh');
+    requestAnimationFrame(() => requestAnimationFrame(() => tile.classList.remove('fresh')));
+  }
+
+  // --- the IMU tiles and their sparklines ---
+  const imu = {};
+  for (const axis of AXES) {
+    const gyro = axis.startsWith('Gyro');
+    const tile = el('section', 'tile span-4');
+    tile.appendChild(el('span', 'label', (gyro ? 'gyro ' : 'accel ') + axis.slice(-1).toLowerCase()));
+    const value = el('div', 'mid val', '—');
+    tile.appendChild(value);
+    tile.appendChild(el('div', 'unit', gyro ? 'rad/s' : 'm/s²'));
+    const canvas = el('canvas', 'spark');
+    canvas.setAttribute('aria-hidden', 'true');
+    tile.appendChild(canvas);
+    $('imu').appendChild(tile);
+    imu[axis] = { tile, value, canvas, data: [], digits: gyro ? 3 : 2 };
+  }
+  const dirty = new Set();
+  let frameQueued = false;
+  function queueDraw(axis) {
+    dirty.add(axis);
+    if (!frameQueued) {
+      frameQueued = true;
+      requestAnimationFrame(drawAll);
+    }
+  }
+  const css = getComputedStyle(document.documentElement);
+  const lineColour = css.getPropertyValue('--bezel-ice').trim() || '#cfe0ee';
+  const zeroColour = css.getPropertyValue('--bezel-surface3').trim() || '#2a2e33';
+  function drawAll() {
+    frameQueued = false;
+    for (const axis of dirty) draw(imu[axis]);
+    dirty.clear();
+  }
+  function draw(s) {
+    const c = s.canvas;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const w = Math.max(1, Math.round(c.clientWidth * dpr));
+    const h = Math.max(1, Math.round(c.clientHeight * dpr));
+    if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+    const g = c.getContext('2d');
+    g.clearRect(0, 0, w, h);
+    const d = s.data;
+    if (d.length < 2) return;
+    let lo = Infinity, hi = -Infinity;
+    for (const v of d) { if (v < lo) lo = v; if (v > hi) hi = v; }
+    const span = Math.max(hi - lo, s.digits === 3 ? 0.02 : 0.2);
+    const mid = (hi + lo) / 2;
+    lo = mid - span * 0.6; hi = mid + span * 0.6;
+    const pad = 6 * dpr;
+    const y = (v) => h - pad - ((v - lo) / (hi - lo)) * (h - 2 * pad);
+    if (lo < 0 && hi > 0) {
+      g.strokeStyle = zeroColour; g.lineWidth = dpr;
+      g.beginPath(); g.moveTo(0, y(0)); g.lineTo(w, y(0)); g.stroke();
+    }
+    g.strokeStyle = lineColour; g.lineWidth = 2 * dpr; g.lineJoin = 'round'; g.lineCap = 'round';
+    g.beginPath();
+    const step = (w - 2 * pad) / (HISTORY - 1);
+    const x0 = w - pad - (d.length - 1) * step;
+    d.forEach((v, i) => { const x = x0 + i * step; if (i) g.lineTo(x, y(v)); else g.moveTo(x, y(v)); });
+    g.stroke();
+  }
+  window.addEventListener('resize', () => { for (const a of AXES) queueDraw(a); });
+
+  // --- the benchmark cards ---
+  const bench = {};
+  function benchCard(name) {
+    if (bench[name]) return bench[name];
+    const meta = BENCH[name] || [name.replace(/_/g, ' '), ''];
+    const tile = el('section', 'tile span-3');
+    tile.appendChild(el('span', 'label', meta[0]));
+    const value = el('div', 'mid val', '—');
+    tile.appendChild(value);
+    tile.appendChild(el('div', 'unit', meta[1] || name));
+    bench[name] = { tile, value };
+    // Keep the suite's own order, unknown names after it.
+    const rank = (n) => { const i = ORDER.indexOf(n); return i < 0 ? ORDER.length : i; };
+    const grid = $('bench');
+    const after = Array.from(Object.keys(bench))
+      .filter((n) => n !== name && (rank(n) > rank(name) || (rank(n) === rank(name) && n > name)))
+      .map((n) => bench[n].tile)
+      .find((t) => t.parentNode === grid);
+    grid.insertBefore(tile, after || null);
+    $('bench-empty').hidden = true;
+    reveal(tile);
+    return bench[name];
+  }
+
+  // --- values ---
+  const byTopic = {}; // topic -> the elements it fills, for `gone`
+  function mark(topic, els) {
+    byTopic[topic] = els;
+    for (const e of els) e.classList.remove('stale');
+  }
+  function onValue(topic, v) {
+    if (typeof topic !== 'string' || !topic.startsWith(PREFIX)) return;
+    const key = topic.slice(PREFIX.length);
+    if (key.startsWith('Bench/')) {
+      const name = key.slice('Bench/'.length);
+      const card = benchCard(name);
+      const digits = Math.abs(v) >= 100 ? 0 : Math.abs(v) >= 10 ? 1 : 2;
+      setText(card.value, fmt(v, digits));
+      mark(topic, [card.value]);
+      const t = new Date();
+      setText($('bench-head'), 'benchmarks · ' + t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
+      return;
+    }
+    if (key.startsWith('IMU/')) {
+      const s = imu[key.slice('IMU/'.length)];
+      if (!s || typeof v !== 'number') return;
+      setText(s.value, fmt(v, s.digits));
+      s.data.push(v);
+      if (s.data.length > HISTORY) s.data.shift();
+      mark(topic, [s.value]);
+      queueDraw(key.slice('IMU/'.length));
+      return;
+    }
+    switch (key) {
+      case 'Pose': {
+        if (!v || typeof v !== 'object') return;
+        setText($('pose-x'), fmt(v.x, 2));
+        setText($('pose-y'), fmt(v.y, 2));
+        setText($('pose-t'), fmt(typeof v.theta === 'number' ? v.theta * 180 / Math.PI : NaN, 1));
+        setText($('pose-rad'), fmt(v.theta, 3) + ' rad');
+        mark(topic, [$('pose-x'), $('pose-y'), $('pose-t')]);
+        break;
+      }
+      case 'Velocity': {
+        if (!Array.isArray(v)) return;
+        setText($('vel-x'), fmt(v[0], 2));
+        setText($('vel-y'), fmt(v[1], 2));
+        setText($('vel-w'), fmt(v[2], 2));
+        mark(topic, [$('vel-x'), $('vel-y'), $('vel-w')]);
+        break;
+      }
+      case 'Health': {
+        if (!Array.isArray(v)) return;
+        setText($('health-pos'), fmt(v[0], 3));
+        setText($('health-head'), fmt(v[1], 1));
+        const ok = v[2] === 1 || v[2] === true;
+        const chip = $('health-ok');
+        setText(chip, ok ? 'ok' : 'not ok');
+        chip.classList.toggle('on', ok);
+        mark(topic, [$('health-pos'), $('health-head')]);
+        break;
+      }
+      case 'Summary': {
+        setText($('summary'), typeof v === 'string' ? v : '—');
+        mark(topic, [$('summary')]);
+        break;
+      }
+    }
+  }
+  function onGone(topic) {
+    for (const e of byTopic[topic] || []) e.classList.add('stale');
+  }
+
+  // --- the connection ---
+  let publishers = 0;
+  let state = '';
+  function show(next, text) {
+    if (next !== state) {
+      state = next;
+      island.dataset.state = next;
+      // The island answers a change with a small grow on the snappy spring.
+      island.classList.add('pulse');
+      requestAnimationFrame(() => requestAnimationFrame(() => island.classList.remove('pulse')));
+    }
+    setText(statusText, text);
+  }
+  function showStats(m) {
+    publishers = typeof m.publishers === 'number' ? m.publishers : publishers;
+    if (publishers > 0) show('live', 'live · ' + publishers + (publishers === 1 ? ' publisher' : ' publishers'));
+    else show('waiting', 'connected · waiting for catalyst-demo');
+  }
+
+  let ws = null;
+  let lastFrame = 0;
+  let retry = 0;
+  function drop() {
+    if (!ws) return;
+    const w = ws;
+    ws = null;
+    w.onopen = w.onmessage = w.onclose = w.onerror = null;
+    try { w.close(); } catch (e) { /* already closed */ }
+  }
+  function connect() {
+    clearTimeout(retry);
+    drop();
+    show(state === 'live' || state === 'waiting' ? 'stale' : 'connecting', state === 'live' || state === 'waiting' ? 'no data · reconnecting' : 'connecting');
+    lastFrame = Date.now();
+    const scheme = location.protocol === 'https:' ? 'wss://' : 'ws://';
+    try {
+      ws = new WebSocket(scheme + location.host + '/ws');
+    } catch (e) {
+      retry = setTimeout(connect, 2000);
+      return;
+    }
+    ws.onmessage = (ev) => {
+      lastFrame = Date.now();
+      let m;
+      try { m = JSON.parse(ev.data); } catch (e) { return; }
+      if (!m || typeof m !== 'object') return;
+      switch (m.type) {
+        case 'hello': setText($('where'), String(m.prefix || PREFIX).toLowerCase() + ' · networktables 4.1'); showStats(m); break;
+        case 'value': onValue(m.topic, m.value); break;
+        case 'gone': onGone(m.topic); break;
+        case 'ping': showStats(m); break;
+        case 'full': show('offline', 'too many viewers · retrying'); break;
+      }
+    };
+    ws.onclose = () => {
+      drop();
+      if (state !== 'offline') show('offline', 'offline · retrying');
+      retry = setTimeout(connect, 2000);
+    };
+  }
+  // The board sends at least a ping every second: 5 s of silence is a dead
+  // link (a sleeping laptop, a pulled cable), so start over.
+  setInterval(() => {
+    if (ws && Date.now() - lastFrame > 5000) connect();
+  }, 1000);
+  connect();
+})();
+</script>
+</body>
+</html>

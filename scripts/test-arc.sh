@@ -24,6 +24,9 @@
 #     it, bad values ignored, and nothing pinned without taskset.
 # 10. catalyst-arc-jobs: off without a robot address, the address from the team,
 #     its arguments from its config and the core plan, unsafe values refused.
+# 11. catalyst-nt-web and catalyst-demo: installed, executable and started at
+#     boot (post-build), on by default, their settings from their configs,
+#     unsafe values refused, the demo after the NT server, both off core 1.
 # (arc-run, the .arc runtime, is userland/crates/arc-runtime: `cargo test`;
 # the CAN prober's decisions are userland/crates/arc-can's `cargo test`;
 # catalyst-cpu's are userland/crates/arc-cpu's.)
@@ -50,7 +53,7 @@ if command -v shellcheck >/dev/null 2>&1; then
 	if shellcheck -s sh -S error "$OV"/etc/init.d/catalyst-can "$OV"/usr/sbin/catalyst-can-set \
 		"$OV"/usr/bin/catalyst-status "$OV"/etc/init.d/catalyst-ghostd "$OV"/etc/init.d/catalyst-arc-run \
 		"$OV"/etc/init.d/catalyst-telemetryd "$OV"/etc/init.d/catalyst-perf "$OV"/usr/lib/catalyst/cpus.sh \
-		"$OV"/etc/init.d/catalyst-arc-jobs; then
+		"$OV"/etc/init.d/catalyst-arc-jobs "$OV"/etc/init.d/catalyst-nt-web "$OV"/etc/init.d/catalyst-demo; then
 		ok "shellcheck (errors) on the Arc scripts"
 	else
 		bad "shellcheck"
@@ -64,7 +67,7 @@ mkdir -p "$R/etc/catalyst" "$R/proc" "$R/sys/class/thermal/thermal_zone0" \
 	"$R/sys/bus/iio/devices/iio:device0" "$R/sys/bus/iio/devices/iio:device1" \
 	"$R/sys/bus/iio/devices/iio:device2" "$R/dev" "$R/run/catalyst" \
 	"$R/sys/devices/system/cpu/cpu0/cpufreq" "$R/sys/class/thermal/cooling_device0" "$R/data/catalyst"
-printf 'version=1.8.1-arc\nbuild=1\n' >"$R/etc/catalyst/version"
+printf 'version=1.8.2-arc\nbuild=1\n' >"$R/etc/catalyst/version"
 echo "1234.56 2000.00" >"$R/proc/uptime"
 echo "0.15 0.10 0.05 1/80 321" >"$R/proc/loadavg"
 echo 48250 >"$R/sys/class/thermal/thermal_zone0/temp"
@@ -96,7 +99,7 @@ printf 'SERIAL=ab12\nQUALIFIED_KHZ=1416000\nMAX=auto\n' >"$R/data/catalyst/cpu.c
 printf 'phase=fixed\nmode=classic\nbitrate=1000000\nlisten_only=no\nsince=5\n' >"$R/run/catalyst/can"
 
 cat >"$T/want" <<'EOF'
-version: 1.8.1-arc
+version: 1.8.2-arc
 uptime: 1234s
 load: 0.15 0.10 0.05
 temp: 48.2 C
@@ -520,6 +523,89 @@ want="run: $T/taskset -c 2 /usr/bin/arc-jobs serve --rio 10.58.5.2 --cpus 2 $J"
 got=$(CATALYST_CPUS_LOCAL="$T/nolocal" CATALYST_TASKSET="$T/taskset" \
 	jobsrc "$T/none.conf" "$T/robot" "$OV/etc/catalyst/cpus.conf" "$OV/usr/lib/catalyst/cpus.sh")
 if [ "$got" = "$want" ]; then ok "arc-jobs with the real core plan: core 2"; else bad "arc-jobs real core plan: $got"; fi
+
+# --- 11. catalyst-nt-web and catalyst-demo: at boot, configurable, off core 1 ---
+PB="$HERE/os/board/catalyst-arc/post-build.sh"
+for svc in catalyst-nt-web catalyst-demo; do
+	if [ -f "$OV/etc/init.d/$svc" ] && head -n 1 "$OV/etc/init.d/$svc" | grep -q '^#!/sbin/openrc-run'; then
+		ok "$svc: an OpenRC script"
+	else
+		bad "$svc: no OpenRC script"
+	fi
+	# post-build makes it executable and links it (it deletes unlinked scripts).
+	if grep -q "etc/init.d/$svc " "$PB" && grep -qx "link default $svc" "$PB"; then
+		ok "$svc: made executable and started at boot by post-build"
+	else
+		bad "$svc: post-build must chmod and link it"
+	fi
+	if [ "$(cd "$HERE" && git ls-files -s "os/board/catalyst-arc/rootfs-overlay/etc/init.d/$svc" 2>/dev/null | cut -c1-6)" = 100755 ]; then
+		ok "$svc: executable in git"
+	elif ! git -C "$HERE" ls-files --error-unmatch "os/board/catalyst-arc/rootfs-overlay/etc/init.d/$svc" >/dev/null 2>&1; then
+		ok "$svc: not committed yet (post-build sets 0755)"
+	else
+		bad "$svc: not executable in git"
+	fi
+done
+if [ "$(sed -n '/^link default catalyst-nt-web$/=' "$PB")" -lt "$(sed -n '/^link default catalyst-demo$/=' "$PB")" ] \
+	&& grep -q 'need catalyst-early catalyst-nt-web' "$OV/etc/init.d/catalyst-demo"; then
+	ok "catalyst-demo needs and follows catalyst-nt-web"
+else
+	bad "catalyst-demo should need catalyst-nt-web"
+fi
+ntweb() {
+	CATALYST_NT_WEB_CONF="$1" CATALYST_CPUS_LIB="${2:-$T/no-cpus.sh}" sh -c '
+		einfo() { echo "info: $*"; }; eerror() { echo "error: $*"; }
+		default_start() { echo "run: $command $command_args nice=$SSD_NICELEVEL"; }
+		. "$0"; start' "$OV/etc/init.d/catalyst-nt-web"
+}
+want="run: /usr/bin/env NTWEB_BIND=0.0.0.0 NTWEB_NT_PORT=5810 NTWEB_WEB_PORT=5806 NTWEB_PREFIX=/Catalyst/Demo/ NTWEB_MAX_WEB=4 /usr/bin/nt-web nice=10"
+if [ "$(ntweb "$T/none.conf")" = "$want" ]; then ok "nt-web on by default, NT4 on 5810, the page on 5806"; else bad "nt-web defaults"; ntweb "$T/none.conf"; fi
+if [ "$(ntweb "$OV/etc/catalyst/nt-web.conf.example")" = "$want" ]; then
+	ok "nt-web example as shipped = the defaults"
+else
+	bad "nt-web example as shipped = the defaults"; ntweb "$OV/etc/catalyst/nt-web.conf.example"
+fi
+printf 'ENABLED=no\n' >"$T/n-off.conf"
+if ntweb "$T/n-off.conf" | grep -q '^info: nt-web is off'; then ok "nt-web ENABLED=no"; else bad "nt-web ENABLED=no"; fi
+printf 'WEB_PORT=5808\nBIND=10.58.5.11\n' >"$T/n-on.conf"
+if ntweb "$T/n-on.conf" | grep -q 'NTWEB_BIND=10.58.5.11 NTWEB_NT_PORT=5810 NTWEB_WEB_PORT=5808 '; then ok "nt-web settings from its config"; else bad "nt-web settings"; ntweb "$T/n-on.conf"; fi
+for v in 'WEB_PORT="5806;reboot"' "PREFIX='\$(id)'" 'BIND="0.0.0.0 /bin/sh"'; do
+	printf '%s\n' "$v" >"$T/n-bad.conf"
+	if out=$(ntweb "$T/n-bad.conf"); then bad "nt-web should refuse $v"; else
+		echo "$out" | grep -q '^error: .*characters it may not' && ok "nt-web refuses $v" || bad "nt-web refuses $v ($out)"
+	fi
+done
+demo() {
+	CATALYST_DEMO_CONF="$1" CATALYST_CPUS_LIB="${2:-$T/no-cpus.sh}" sh -c '
+		einfo() { echo "info: $*"; }; eerror() { echo "error: $*"; }
+		default_start() { echo "run: $command $command_args nice=$SSD_NICELEVEL"; }
+		. "$0"; start' "$OV/etc/init.d/catalyst-demo"
+}
+want="run: /usr/bin/catalyst-demo 127.0.0.1:5810 --bench-after 30 --bench-every 600 nice=10"
+if [ "$(demo "$T/none.conf")" = "$want" ]; then ok "catalyst-demo on by default: the board's server, benchmarks every 10 min"; else bad "catalyst-demo defaults"; demo "$T/none.conf"; fi
+if [ "$(demo "$OV/etc/catalyst/demo.conf.example")" = "$want" ]; then
+	ok "catalyst-demo example as shipped = the defaults"
+else
+	bad "catalyst-demo example as shipped = the defaults"; demo "$OV/etc/catalyst/demo.conf.example"
+fi
+printf 'ENABLED=no\n' >"$T/d-off.conf"
+if demo "$T/d-off.conf" | grep -q '^info: catalyst-demo is off'; then ok "catalyst-demo ENABLED=no"; else bad "catalyst-demo ENABLED=no"; fi
+printf 'SERVER=10.58.5.2\nBENCH_EVERY=0\n' >"$T/d-on.conf"
+if [ "$(demo "$T/d-on.conf")" = "run: /usr/bin/catalyst-demo 10.58.5.2 --bench-after 30 --bench-every 0 nice=10" ]; then
+	ok "catalyst-demo settings from its config"
+else
+	bad "catalyst-demo settings"; demo "$T/d-on.conf"
+fi
+for v in 'SERVER="127.0.0.1;reboot"' "BENCH_EVERY='\$(id)'" 'SERVER="a b"'; do
+	printf '%s\n' "$v" >"$T/d-bad.conf"
+	if out=$(demo "$T/d-bad.conf"); then bad "catalyst-demo should refuse $v"; else
+		echo "$out" | grep -q '^error: .*characters it may not' && ok "catalyst-demo refuses $v" || bad "catalyst-demo refuses $v ($out)"
+	fi
+done
+got=$(plan ntweb "$T/none.conf" "$OV/usr/lib/catalyst/cpus.sh" | cut -d' ' -f1-4)
+if [ "$got" = "run: $T/taskset -c 0,2" ]; then ok "core plan: nt-web on cores 0 and 2"; else bad "core plan: nt-web: $got"; fi
+got=$(plan demo "$T/none.conf" "$OV/usr/lib/catalyst/cpus.sh" | cut -d' ' -f1-5)
+if [ "$got" = "run: $T/taskset -c 0,2 /usr/bin/catalyst-demo" ]; then ok "core plan: catalyst-demo on cores 0 and 2, off ghostd's core"; else bad "core plan: catalyst-demo: $got"; fi
 
 echo
 if [ "$fail" -eq 0 ]; then echo "test-arc: all passed"; else echo "test-arc: $fail failed"; exit 1; fi

@@ -1,0 +1,76 @@
+#!/sbin/openrc-run
+# nt-web: the Arc's own NetworkTables 4.1 server, and the page that shows the
+# demo. NT4 clients (catalyst-demo, AdvantageScope, OutlineViewer) connect to
+# ws://<arc>:5810/nt/<name>; a browser opens http://<arc>:5806/ to see
+# everything under /Catalyst/Demo live (benchmarks, fused pose, IMU). The page
+# is compiled in and loads nothing from the internet. Like any NT server, it
+# takes values from anyone on the robot network; it has no other way in.
+#
+# On by default. /data/catalyst/nt-web.conf, if present, changes it (a
+# commented example is /etc/catalyst/nt-web.conf.example); ENABLED=no turns
+# it off. It runs off ghostd's real-time core (the core plan's background
+# cores) at a lower priority, and is restarted if it stops; what it prints
+# goes to the system log (`logread | grep nt-web`).
+
+description="Catalyst NT4 server and demo page (nt-web)"
+supervisor=supervise-daemon
+command=/usr/bin/env
+pidfile=/run/catalyst-nt-web.pid
+respawn_delay=5
+respawn_max=0
+nicelevel=10
+output_logger="logger -t nt-web"
+error_logger="logger -t nt-web -p user.err"
+
+CONF=${CATALYST_NT_WEB_CONF:-/data/catalyst/nt-web.conf}
+# The core plan (/etc/catalyst/cpus.conf): off the real-time core.
+CPUS_LIB=${CATALYST_CPUS_LIB:-/usr/lib/catalyst/cpus.sh}
+
+depend() {
+	need catalyst-early
+	after catalyst-late catalyst-net catalyst-perf
+}
+
+# Values end up on a command line OpenRC evaluates, so each is held to
+# letters, digits and . , : / + - _ (no spaces, quotes or ;).
+plain() {
+	case "$2" in
+	*[!A-Za-z0-9.,:/+_-]*)
+		eerror "$CONF: $1='$2' has characters it may not"
+		return 1
+		;;
+	esac
+}
+
+# Sets command_args from the config. 0: run it; 1: off; 2: set up wrong.
+ntweb_args() {
+	ENABLED=yes BIND=0.0.0.0 NT_PORT=5810 WEB_PORT=5806 PREFIX=/Catalyst/Demo/ MAX_WEB=4
+	# shellcheck disable=SC1090
+	[ -r "$CONF" ] && . "$CONF"
+	[ "$ENABLED" = yes ] || return 1
+	for v in BIND NT_PORT WEB_PORT PREFIX MAX_WEB; do
+		eval "plain $v \"\$$v\"" || return 2
+	done
+	command_args="NTWEB_BIND=$BIND NTWEB_NT_PORT=$NT_PORT NTWEB_WEB_PORT=$WEB_PORT"
+	command_args="$command_args NTWEB_PREFIX=$PREFIX NTWEB_MAX_WEB=$MAX_WEB /usr/bin/nt-web"
+	return 0
+}
+
+start() {
+	ntweb_args
+	case $? in
+	1) einfo "nt-web is off ($CONF: ENABLED=no)"; return 0 ;;
+	2) return 1 ;;
+	esac
+	# supervise-daemon takes the nice level from SSD_NICELEVEL, not from
+	# $nicelevel (that is start-stop-daemon's).
+	export SSD_NICELEVEL="$nicelevel"
+	# shellcheck disable=SC1090
+	[ -r "$CPUS_LIB" ] && . "$CPUS_LIB" && cpus_wrap background
+	default_start
+}
+
+stop() {
+	[ -e "$pidfile" ] || return 0
+	default_stop
+}
