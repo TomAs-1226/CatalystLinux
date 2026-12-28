@@ -360,6 +360,17 @@
 	pinctrl-names = "default";
 	pinctrl-0 = <&rm_io26_spi1_clk &rm_io27_spi1_mosi &rm_io28_spi1_miso>;
 	cs-gpios = <&gpio1 RK_PC0 GPIO_ACTIVE_LOW>, <&gpio0 RK_PA0 GPIO_ACTIVE_LOW>;
+	/*
+	 * Fix the SPI1 clock gate problem: without these, CLK_SPI1's mux stays
+	 * on the default xin24m_gate (24 MHz, the slowest parent) and its gate
+	 * is left disabled, so the controller's registers read back 0x1 and the
+	 * IMU's WHO_AM_I comes back 0x00. Lock spiclk to a stable 100 MHz PLL
+	 * divider (>= 24 MHz, and 2x the 50 MHz controller ceiling), which the
+	 * driver then divides down to the 10 MHz the IMU asks for. PCLK_SPI1 is
+	 * left alone; only spiclk needs to be pinned.
+	 */
+	assigned-clocks = <&cru CLK_SPI1>;
+	assigned-clock-rates = <100000000>;
 	status = "okay";
 
 	/* LSM6DS3TR-C, interrupt INT1 on pin 105 (GPIO1_C1), push-pull, high. */

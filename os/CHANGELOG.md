@@ -10,6 +10,13 @@ A section starts `## <version>`, optionally `· <date>`. `### ` groups its
 lines; each line is a `- ` bullet, short and in plain words. Anything before
 the first section (this introduction) is not shown.
 
+## 1.8.1
+
+The IMU's SPI1 clock is fixed, so the board reads its accelerometer and gyro on every boot.
+
+### Fixed
+- The IMU read WHO_AM_I 0x00 and the `st_lsm6dsx` IIO driver never probed it, because SPI1's `spiclk` gate was left disabled and its mux sat on the 24 MHz parent. The `&spi1` node now pins `assigned-clocks = <&cru CLK_SPI1>` at 100 MHz, so the driver locks and enables the clock at probe. See `docs/IMU-fix-spi1-clock.md`.
+
 ## 1.8.0
 
 The Catalyst Arc as a real sensor board: its own IMU, CAN FD found by itself, a live dashboard, and Ghost that survives a hit.
