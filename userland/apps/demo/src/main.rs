@@ -23,9 +23,9 @@
 //!
 //! Topics published:
 //!   /Catalyst/Demo/Bench/<name>        one double per benchmark result
-//!   /Catalyst/Demo/Pose                struct:Pose2d (fused pose)
+//!   /Catalyst/Demo/Pose                struct:Pose2d (fused pose: IMU dead reckoning)
 //!   /Catalyst/Demo/Velocity            double[3] vx, vy, omega
-//!   /Catalyst/Demo/Health              double[3] pos_sigma, heading_sigma, ok
+//!   /Catalyst/Demo/Health              double[4] pos_sigma, heading_sigma, ok, still
 //!   /Catalyst/Demo/IMU/<axis>          accel (m/s²) / gyro (rad/s), 100 Hz: the
 //!                                      mean of the samples since the last one
 //!   /Catalyst/Demo/Summary             string (one-line board summary)
@@ -36,6 +36,13 @@
 //! is fused; the pose, velocity and health go out at 10 Hz. While it streams,
 //! the mean of its samples is also written to `/run/catalyst/imu-latest` at
 //! 10 Hz (`lsm6ds3::latest`), because nobody else can read the IMU then.
+//!
+//! The pose is the IMU alone: `sensor-merge` takes gravity out of the
+//! accelerometer, pins the velocity to zero while the board stands still and
+//! learns the gyro's bias then, so a board on a desk stays put. It is still
+//! dead reckoning: with no flow sensor and no AprilTag, nothing corrects it,
+//! it drifts as soon as the board moves, and `ok` (Health[2]) stays 0. `still`
+//! (Health[3]) is 1 while the zero-velocity update holds the pose.
 
 mod imu;
 
@@ -332,6 +339,7 @@ fn main() {
                         fused.pos_sigma(),
                         fused.heading_sigma_deg(),
                         if fused.ok { 1.0 } else { 0.0 },
+                        if fuser.diagnostics().zupt { 1.0 } else { 0.0 },
                     ]),
                 );
             }
