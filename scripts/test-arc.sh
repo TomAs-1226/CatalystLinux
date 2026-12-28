@@ -126,10 +126,15 @@ else
 	bad "ghostd off with the example as shipped"
 fi
 sed 's/^ENABLED=no/ENABLED=yes/' "$OV/etc/catalyst/ghostd.conf.example" >"$T/on.conf"
-want="run: /usr/bin/ghostd run --rio 10.58.5.2 --deploy /data/ghost/deploy --name auto-left --base Ghost/Rebuilt --flow /dev/spidev1.1 --flow-cpm 4000 --flow-offset 0.0,0.0 --flow-sign +1"
-if [ "$(ghost "$T/on.conf")" = "$want" ]; then ok "ghostd run's arguments"; else bad "ghostd run's arguments"; ghost "$T/on.conf"; fi
-printf 'ENABLED=yes\nRIO=10.0.0.2\n' >"$T/half.conf"
-if ghost "$T/half.conf" | grep -q '^error: .*needs RIO, DEPLOY and NAME'; then ok "ghostd refuses a half config"; else bad "ghostd refuses a half config"; fi
+want="run: /usr/bin/ghostd run --rio 10.58.5.2 --base Ghost/Rebuilt --flow /dev/spidev1.1 --flow-cpm 4000 --flow-rotate 0 --flow-mirror no --flow-offset 0.0,0.0 --flow-sign +1"
+if [ "$(ghost "$T/on.conf")" = "$want" ]; then ok "ghostd run's arguments (pose only)"; else bad "ghostd run's arguments (pose only)"; ghost "$T/on.conf"; fi
+sed 's/^NAME=$/NAME=auto-left/' "$T/on.conf" >"$T/follow.conf"
+want="run: /usr/bin/ghostd run --rio 10.58.5.2 --deploy /data/ghost/deploy --name auto-left --base Ghost/Rebuilt --flow /dev/spidev1.1 --flow-cpm 4000 --flow-rotate 0 --flow-mirror no --flow-offset 0.0,0.0 --flow-sign +1"
+if [ "$(ghost "$T/follow.conf")" = "$want" ]; then ok "ghostd run's arguments (following a ghost)"; else bad "ghostd run's arguments (following a ghost)"; ghost "$T/follow.conf"; fi
+printf 'ENABLED=yes\n' >"$T/half.conf"
+if ghost "$T/half.conf" | grep -q '^error: .*needs RIO'; then ok "ghostd refuses a config without RIO"; else bad "ghostd refuses a config without RIO"; fi
+printf 'ENABLED=yes\nRIO=10.0.0.2\nNAME=x\n' >"$T/nodeploy.conf"
+if ghost "$T/nodeploy.conf" | grep -q '^error: .*NAME needs DEPLOY'; then ok "ghostd refuses NAME without DEPLOY"; else bad "ghostd refuses NAME without DEPLOY"; fi
 
 echo
 if [ "$fail" -eq 0 ]; then echo "test-arc: all passed"; else echo "test-arc: $fail failed"; exit 1; fi
