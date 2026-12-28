@@ -10,6 +10,11 @@ A section starts `## <version>`, optionally `· <date>`. `### ` groups its
 lines; each line is a `- ` bullet, short and in plain words. Anything before
 the first section (this introduction) is not shown.
 
+## 1.8.2
+
+### Changed
+- The status page at `http://<arc>:5805/` is redrawn in the Bezel style: an overall health colour with a badge per subsystem (link, IMU, CAN, temperature, resources), big numbers for the CPU, temperature, memory, IMU axes, fused pose and CAN rate, a pose trail, the benchmark results as tiles, and a layout that fits a phone. It reconnects by itself after 5 s without data.
+
 ## 1.8.1
 
 The IMU's SPI1 clock is fixed, so the board reads its accelerometer and gyro on every boot. The status LED now shows the board's health, and the BOOT button can be used by programs.
