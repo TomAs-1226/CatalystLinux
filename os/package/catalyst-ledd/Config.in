@@ -1,0 +1,14 @@
+config BR2_PACKAGE_CATALYST_LEDD
+	bool "catalyst-ledd"
+	depends on BR2_PACKAGE_HOST_RUSTC_TARGET_ARCH_SUPPORTS
+	select BR2_PACKAGE_HOST_RUSTC
+	help
+	  catalyst-ledd (userland/crates/ledd): the Catalyst Arc's status-LED
+	  state machine and programmable BOOT-button event daemon.
+
+	  It reads board health (thermal, cpufreq throttling, CAN link, IMU
+	  presence) and drives the single red status LED through a blink
+	  pattern (heartbeat=ok, quick=busy, slow double=warn, solid=fault),
+	  and turns the BOOT button (SARADC IN1, exposed as adc-keys
+	  KEY_PROG1) into press/double/long events published on
+	  /run/catalyst/button-events and /run/catalyst/button.sock.

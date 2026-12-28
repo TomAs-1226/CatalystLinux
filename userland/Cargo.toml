@@ -36,6 +36,8 @@ members = [
     "crates/recovery",
     "crates/benchmark",
     "crates/telemetryd",
+    # catalyst-ledd: status-LED state machine + programmable BOOT-button events.
+    "crates/ledd",
     # catalyst-cpu: the Arc's CPU clock, qualified by stress test (docs/arc-performance.md).
     "crates/arc-cpu",
     # The Arc's background job service: work FrcCatalyst offloads over NT.

@@ -1,0 +1,36 @@
+#!/sbin/openrc-run
+# catalyst-ledd: the Arc's status-LED state machine and programmable
+# BOOT-button event daemon. Drives the single red status LED through a blink
+# pattern that expresses board health (heartbeat=ok, quick=busy, slow
+# double=warn, solid=fault), and reports BOOT-button presses as
+# press/double/long events on /run/catalyst/button-events and
+# /run/catalyst/button.sock.
+#
+# On by default. Nothing here reads secrets or accepts input; it only reads
+# thermal/cpufreq/CAN/IMU state and the button. It runs at low priority and is
+# restarted if it stops.
+
+description="Catalyst status LED + BOOT button (catalyst-ledd)"
+supervisor=supervise-daemon
+command=/usr/sbin/catalyst-ledd
+pidfile=/run/catalyst-ledd.pid
+respawn_delay=3
+respawn_max=0
+nicelevel=10
+output_logger="logger -t ledd"
+error_logger="logger -t ledd -p user.err"
+
+depend() {
+	need catalyst-early
+	after catalyst-late catalyst-can
+}
+
+start() {
+	export SSD_NICELEVEL="$nicelevel"
+	default_start
+}
+
+stop() {
+	[ -e "$pidfile" ] || return 0
+	default_stop
+}

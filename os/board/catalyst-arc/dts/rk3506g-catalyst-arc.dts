@@ -12,6 +12,7 @@
 /dts-v1/;
 
 #include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
 #include <dt-bindings/interrupt-controller/irq.h>
 #include <dt-bindings/leds/common.h>
 #include <dt-bindings/pinctrl/rockchip.h>
@@ -444,6 +445,27 @@
 &saradc {
 	vref-supply = <&vcc_1v8>;
 	status = "okay";
+};
+
+/*
+ * The BOOT button (also the MASKROM RECOVERY strap, SARADC IN1) as a normal
+ * input key. Idle it reads ~full scale (pulled high), pressed it grounds to
+ * ~0 V. Exposed as /dev/input/event* so any program (catalyst-ledd, the
+ * robot code, a .arc program) can map it: single press, double press, long
+ * press are all distinguishable by the consumer. KEY_PROG1 is a free,
+ * generic key so no fixed meaning is forced on it.
+ */
+boot_key: adc-keys {
+	compatible = "adc-keys";
+	io-channels = <&saradc 1>;
+	io-channel-names = "buttons";
+	keyup-threshold-microvolt = <1600000>;
+
+	boot {
+		label = "BOOT button";
+		linux,code = <KEY_PROG1>;
+		press-threshold-microvolt = <600000>;
+	};
 };
 
 /*

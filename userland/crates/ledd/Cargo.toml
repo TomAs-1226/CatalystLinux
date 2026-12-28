@@ -1,0 +1,13 @@
+[package]
+name = "catalyst-ledd"
+version = "0.1.0"
+edition = "2021"
+description = "Catalyst Arc status-LED state machine and programmable BOOT-button event daemon"
+license = "MIT"
+
+[dependencies]
+# No external deps by design: the Arc is headless and the daemon must be tiny
+# and build without network access on a clean toolchain. Everything reads the
+# kernel's sysfs / input interfaces directly.
+
+[dev-dependencies]
