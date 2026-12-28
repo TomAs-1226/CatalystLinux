@@ -362,16 +362,17 @@
 	pinctrl-0 = <&rm_io26_spi1_clk &rm_io27_spi1_mosi &rm_io28_spi1_miso>;
 	cs-gpios = <&gpio1 RK_PC0 GPIO_ACTIVE_LOW>, <&gpio0 RK_PA0 GPIO_ACTIVE_LOW>;
 	/*
-	 * Fix the SPI1 clock gate problem: without these, CLK_SPI1's mux stays
-	 * on the default xin24m_gate (24 MHz, the slowest parent) and its gate
-	 * is left disabled, so the controller's registers read back 0x1 and the
-	 * IMU's WHO_AM_I comes back 0x00. Lock spiclk to a stable 100 MHz PLL
-	 * divider (>= 24 MHz, and 2x the 50 MHz controller ceiling), which the
-	 * driver then divides down to the 10 MHz the IMU asks for. PCLK_SPI1 is
-	 * left alone; only spiclk needs to be pinned.
+	 * Fix the SPI1 clock gate problem (measured on 1.8.2, root-caused to the
+	 * gate, not the mux): with only CLK_SPI1 pinned, PCLK_SPI1's gate is left
+	 * disabled, so the controller's registers read back 0x1 and the IMU's
+	 * WHO_AM_I comes back 0x00 even though rockchip-spi probed. Pin BOTH
+	 * spiclk and apb_pclk to 100 MHz: the APB clock gate is the one that was
+	 * closed (opening just PCLK_SPI1's gate made the IMU probe, opening only
+	 * CLK_SPI1's did not). The driver then divides spiclk down to the 10 MHz
+	 * the IMU asks for.
 	 */
-	assigned-clocks = <&cru CLK_SPI1>;
-	assigned-clock-rates = <100000000>;
+	assigned-clocks = <&cru CLK_SPI1>, <&cru PCLK_SPI1>;
+	assigned-clock-rates = <100000000>, <100000000>;
 	status = "okay";
 
 	/* LSM6DS3TR-C, interrupt INT1 on pin 105 (GPIO1_C1), push-pull, high. */
