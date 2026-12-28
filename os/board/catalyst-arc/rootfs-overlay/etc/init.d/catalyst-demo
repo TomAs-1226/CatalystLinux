@@ -1,0 +1,76 @@
+#!/sbin/openrc-run
+# catalyst-demo: the Arc showing itself off. Publishes its live IMU fusion
+# (10 Hz) and its benchmark results under /Catalyst/Demo to the board's own
+# NT server (catalyst-nt-web), whose page at http://<arc>:5806/ shows them.
+#
+# The benchmark suite loads a core for a few seconds, so it runs once about
+# 30 s after boot and then every 10 minutes (BENCH_EVERY=0: once), at nice 10
+# on the core plan's background cores; the 3-core speedup test is skipped
+# while ghostd runs, so ghostd's real-time core is never loaded by it.
+#
+# On by default. /data/catalyst/demo.conf, if present, changes it (a commented
+# example is /etc/catalyst/demo.conf.example); ENABLED=no turns it off. It is
+# restarted if it stops; what it prints goes to the system log
+# (`logread | grep catalyst-demo`).
+
+description="Catalyst demo: benchmarks and IMU fusion on NetworkTables (catalyst-demo)"
+supervisor=supervise-daemon
+command=/usr/bin/catalyst-demo
+pidfile=/run/catalyst-demo.pid
+respawn_delay=5
+respawn_max=0
+nicelevel=10
+output_logger="logger -t catalyst-demo"
+error_logger="logger -t catalyst-demo -p user.err"
+
+CONF=${CATALYST_DEMO_CONF:-/data/catalyst/demo.conf}
+# The core plan (/etc/catalyst/cpus.conf): off the real-time core.
+CPUS_LIB=${CATALYST_CPUS_LIB:-/usr/lib/catalyst/cpus.sh}
+
+depend() {
+	need catalyst-early catalyst-nt-web
+	after catalyst-late catalyst-net catalyst-perf catalyst-ghostd catalyst-nt-web
+}
+
+# Values end up on a command line OpenRC evaluates, so each is held to
+# letters, digits and . , : / + - _ (no spaces, quotes or ;).
+plain() {
+	case "$2" in
+	*[!A-Za-z0-9.,:/+_-]*)
+		eerror "$CONF: $1='$2' has characters it may not"
+		return 1
+		;;
+	esac
+}
+
+# Sets command_args from the config. 0: run it; 1: off; 2: set up wrong.
+demo_args() {
+	ENABLED=yes SERVER=127.0.0.1:5810 BENCH_AFTER=30 BENCH_EVERY=600
+	# shellcheck disable=SC1090
+	[ -r "$CONF" ] && . "$CONF"
+	[ "$ENABLED" = yes ] || return 1
+	for v in SERVER BENCH_AFTER BENCH_EVERY; do
+		eval "plain $v \"\$$v\"" || return 2
+	done
+	command_args="${SERVER:-127.0.0.1:5810} --bench-after ${BENCH_AFTER:-30} --bench-every ${BENCH_EVERY:-600}"
+	return 0
+}
+
+start() {
+	demo_args
+	case $? in
+	1) einfo "catalyst-demo is off ($CONF: ENABLED=no)"; return 0 ;;
+	2) return 1 ;;
+	esac
+	# supervise-daemon takes the nice level from SSD_NICELEVEL, not from
+	# $nicelevel (that is start-stop-daemon's).
+	export SSD_NICELEVEL="$nicelevel"
+	# shellcheck disable=SC1090
+	[ -r "$CPUS_LIB" ] && . "$CPUS_LIB" && cpus_wrap background
+	default_start
+}
+
+stop() {
+	[ -e "$pidfile" ] || return 0
+	default_stop
+}

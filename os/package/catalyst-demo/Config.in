@@ -11,5 +11,9 @@ config BR2_PACKAGE_CATALYST_DEMO
 	  /Catalyst/Demo/... for AdvantageScope, Shuffleboard or FrcCatalyst.
 
 	  No GPU and no display on this board: the "rendering" is the
-	  NetworkTables stream itself. Number crunching is NEON SIMD on the
-	  three Cortex-A7s.
+	  NetworkTables stream itself, shown by catalyst-nt-web's page on
+	  port 5806. Number crunching is NEON SIMD on the three Cortex-A7s.
+
+	  The service catalyst-demo starts at boot and publishes to the
+	  board's own NT server; settings in /data/catalyst/demo.conf (see
+	  /etc/catalyst/demo.conf.example).

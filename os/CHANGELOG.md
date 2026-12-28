@@ -10,6 +10,12 @@ A section starts `## <version>`, optionally `· <date>`. `### ` groups its
 lines; each line is a `- ` bullet, short and in plain words. Anything before
 the first section (this introduction) is not shown.
 
+## 1.8.2
+
+### New
+- `catalyst-nt-web`, on by default: the board's own NetworkTables 4.1 server on port 5810, and a page at `http://<the Arc's address>:5806` that shows `/Catalyst/Demo` live: benchmark results, the fused pose, velocity, health, the six IMU axes with short graphs, and the summary. It loads nothing from the internet. AdvantageScope can connect to the Arc's 5810 too.
+- `catalyst-demo` now starts at boot and publishes to it. Its benchmarks run once about 30 s after boot and then every 10 minutes (`/data/catalyst/demo.conf`), off ghostd's core, and skip the 3-core test while ghostd runs. It reconnects by itself when the server goes away, and its IMU values are now scaled to m/s² and rad/s.
+
 ## 1.8.1
 
 The IMU's SPI1 clock is fixed, so the board reads its accelerometer and gyro on every boot. The status LED now shows the board's health, and the BOOT button can be used by programs.

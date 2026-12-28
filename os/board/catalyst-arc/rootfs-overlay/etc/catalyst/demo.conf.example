@@ -1,0 +1,23 @@
+# catalyst-demo, the Arc's benchmarks and IMU fusion on NetworkTables: what
+# the catalyst-demo service starts.
+#
+# It runs without this file, with the values below. To change them:
+#
+#   cp /etc/catalyst/demo.conf.example /data/catalyst/demo.conf
+#   vi /data/catalyst/demo.conf
+#   rc-service catalyst-demo restart
+#
+# It is read by /bin/sh: NAME=value, no spaces round the =. Values may hold
+# only letters, digits and . , : / + - _
+
+# no to leave it off.
+ENABLED=yes
+
+# The NT server to publish to: the board's own catalyst-nt-web, or a robot's
+# (10.TE.AM.2:5810).
+SERVER=127.0.0.1:5810
+
+# The benchmark suite loads a core for a few seconds: first run this many
+# seconds after start, then every BENCH_EVERY seconds (0: only once).
+BENCH_AFTER=30
+BENCH_EVERY=600
