@@ -41,6 +41,31 @@ pub fn to_sample(mount: &Mount, accel: [f32; 3], gyro: [f32; 3]) -> Sample {
     Sample { ang_vel: v(mount.apply(gyro)), lin_acc: v(mount.apply(accel)) }
 }
 
+/// What [`Lsm6ds3::set_odr`] did to each device: the rate it now reports,
+/// or why it could not be set.
+#[derive(Debug)]
+pub struct OdrReport {
+    pub accel: Result<f64>,
+    pub gyro: Result<f64>,
+}
+
+impl OdrReport {
+    /// Both devices took a rate.
+    pub fn ok(&self) -> bool {
+        self.accel.is_ok() && self.gyro.is_ok()
+    }
+
+    /// One line for a log: `accel 416 Hz, gyro 416 Hz`, or the error in
+    /// place of a rate.
+    pub fn describe(&self) -> String {
+        let one = |r: &Result<f64>| match r {
+            Ok(hz) => format!("{hz} Hz"),
+            Err(e) => format!("not set ({e})"),
+        };
+        format!("accel {}, gyro {}", one(&self.accel), one(&self.gyro))
+    }
+}
+
 /// The IMU: its accelerometer and gyroscope devices and how it is mounted.
 #[derive(Clone, Debug)]
 pub struct Lsm6ds3 {
@@ -154,6 +179,19 @@ impl Lsm6ds3 {
         }
         self.sampling_frequency()
     }
+
+    /// Set each device's output data rate to the one it offers nearest
+    /// `hz` ([`crate::ODR_HZ`] for the Arc's services), each on its own, so
+    /// one failing does not stop the other. The driver refuses while a
+    /// device's buffer is enabled, so do this before [`crate::Stream::open`];
+    /// a failure leaves that device at its old rate and is the caller's to
+    /// report, not a reason to give up on the IMU.
+    pub fn set_odr(&self, hz: f64) -> OdrReport {
+        OdrReport {
+            accel: self.accel.set_sampling_frequency_nearest(hz),
+            gyro: self.gyro.set_sampling_frequency_nearest(hz),
+        }
+    }
 }
 
 /// One axis through sysfs, in SI units.
@@ -223,6 +261,26 @@ mod tests {
         assert_eq!(imu.set_sampling_frequency(200.0).unwrap(), (208.0, 208.0));
         assert_eq!(f.read("sys/bus/iio/devices/iio:device1/sampling_frequency"), "208.000000");
         assert!(imu.set_sampling_frequency(-1.0).is_err());
+    }
+
+    #[test]
+    fn the_odr_is_set_per_device_and_one_failure_does_not_stop_the_other() {
+        let f = FakeRoot::new();
+        f.lsm6ds3_at_rest("iio:device0", "iio:device1");
+        let imu = Lsm6ds3::find(&f.path("sys")).unwrap();
+        let r = imu.set_odr(crate::ODR_HZ);
+        assert!(r.ok(), "{}", r.describe());
+        assert_eq!(r.describe(), "accel 416 Hz, gyro 416 Hz");
+        assert_eq!(imu.sampling_frequency().unwrap(), (416.0, 416.0));
+        // The accelerometer lists no rates: the gyroscope is still set.
+        std::fs::remove_file(f.path("sys/bus/iio/devices/iio:device0/sampling_frequency_available")).unwrap();
+        f.files(&[("sys/bus/iio/devices/iio:device1/sampling_frequency", "12.500000\n")]);
+        let r = imu.set_odr(crate::ODR_HZ);
+        assert!(!r.ok());
+        assert!(matches!(r.accel, Err(Error::NotFound(_))));
+        assert_eq!(r.gyro.as_ref().unwrap(), &416.0);
+        assert!(r.describe().starts_with("accel not set ("), "{}", r.describe());
+        assert!(r.describe().ends_with("gyro 416 Hz"), "{}", r.describe());
     }
 
     #[test]

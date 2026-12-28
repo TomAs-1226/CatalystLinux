@@ -94,10 +94,12 @@ fn base_name(dev: &Path) -> String {
 /// the full-scale range.
 ///
 /// Each sysfs `_raw` read is a one-shot conversion: st_lsm6dsx powers the
-/// sensor up, waits a few output-data periods and reads one register, so a
-/// full sample (six channels) takes tens of milliseconds. That is fine for a
-/// dashboard and is reported as `imu.rate_hz`; it is not a substitute for the
-/// driver's buffered mode.
+/// sensor up, waits one to a few output-data periods and reads one register,
+/// so a full sample (six channels) costs six of those waits. At the driver's
+/// default 12.5 Hz that is ~0.1 s per axis; [`IioImu::set_odr`] to 416 Hz
+/// brings it to a few milliseconds. That is fine for a dashboard and is
+/// reported as `imu.rate_hz`; telemetryd never takes the driver's buffer
+/// (only one program can, and ghostd or catalyst-demo stream from it).
 #[derive(Debug)]
 pub struct IioImu {
     accel: Channels,
@@ -138,6 +140,23 @@ impl IioImu {
             name: base_name(accel_dev),
             scales_read: Instant::now(),
         })
+    }
+
+    /// Set each device's output data rate to the one it offers nearest `hz`
+    /// (one device when it holds both groups). Returns `(device, rate or
+    /// why not)` per device; a failure is not fatal: reads go on at the old rate.
+    pub fn set_odr(&self, hz: f64) -> Vec<(String, Result<f64, String>)> {
+        let mut dirs = vec![&self.accel.dev];
+        if self.gyro.dev != self.accel.dev {
+            dirs.push(&self.gyro.dev);
+        }
+        dirs.into_iter()
+            .map(|d| {
+                let dev = lsm6ds3::iio::IioDevice::at(d);
+                let label = if dev.name.is_empty() { dev.node.clone() } else { dev.name.clone() };
+                (label, dev.set_sampling_frequency_nearest(hz).map_err(|e| e.to_string()))
+            })
+            .collect()
     }
 
     /// Like [`discover`](Self::discover) when `dir` holds no accelerometer
@@ -370,6 +389,42 @@ mod tests {
         assert!((r.accel[1] + 0.0598).abs() < 1e-9);
         assert!((r.gyro[0] - 0.152716).abs() < 1e-9); // rad/s
         assert_eq!(r.temp_c, None, "st_lsm6dsx has no temperature channel here");
+    }
+
+    #[test]
+    fn the_odr_is_set_on_each_device_and_a_failure_is_reported() {
+        let t = Tree::new("odr");
+        lsm6dsx(&t);
+        let avail = "12.500000 26.000000 52.000000 104.000000 208.000000 416.000000\n";
+        t.put("sys/bus/iio/devices/iio:device0/sampling_frequency_available", avail);
+        t.put("sys/bus/iio/devices/iio:device0/sampling_frequency", "12.500000\n");
+        t.put("sys/bus/iio/devices/iio:device1/sampling_frequency", "12.500000\n");
+        let imu = IioImu::discover(&t.0).unwrap();
+        let r = imu.set_odr(lsm6ds3::ODR_HZ);
+        assert_eq!(r.len(), 2);
+        assert_eq!(r[0], ("lsm6ds3tr-c_accel".to_string(), Ok(416.0)));
+        // The gyro lists no rates: it says so, and the accel is set anyway.
+        assert_eq!(r[1].0, "lsm6ds3tr-c_gyro");
+        assert!(r[1].1.as_ref().is_err_and(|e| e.contains("sampling_frequency_available")), "{r:?}");
+        let read = |rel: &str| fs::read_to_string(t.0.join(rel)).unwrap();
+        assert_eq!(read("sys/bus/iio/devices/iio:device0/sampling_frequency"), "416.000000");
+        assert_eq!(read("sys/bus/iio/devices/iio:device1/sampling_frequency"), "12.500000\n");
+    }
+
+    #[test]
+    fn one_device_with_both_groups_is_set_once() {
+        let t = Tree::new("odr1");
+        let d = "sys/bus/iio/devices/iio:device0";
+        t.put(&format!("{d}/name"), "mpu6050");
+        for ax in ["x", "y", "z"] {
+            t.put(&format!("{d}/in_accel_{ax}_raw"), "1");
+            t.put(&format!("{d}/in_anglvel_{ax}_raw"), "1");
+        }
+        t.put(&format!("{d}/in_accel_scale"), "1");
+        t.put(&format!("{d}/in_anglvel_scale"), "1");
+        t.put(&format!("{d}/sampling_frequency_available"), "50 100 500");
+        let imu = IioImu::discover(&t.0).unwrap();
+        assert_eq!(imu.set_odr(416.0), vec![("mpu6050".to_string(), Ok(500.0))]);
     }
 
     #[test]

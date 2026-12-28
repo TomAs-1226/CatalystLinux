@@ -202,12 +202,27 @@ fn build_snapshot(t: f64, l: &Latest, can: Option<&CanView>, sys: &SystemStats) 
 // Sensors
 // ---------------------------------------------------------------------------
 
-fn open_imu(cfg: &Config) -> Option<Box<dyn ImuReader + Send>> {
+/// Finds the IMU and sets its output data rate to 416 Hz, so each one-shot
+/// read waits on a 2.4 ms sample period instead of the driver's default
+/// 80 ms. A rate that will not set (another program streaming the IMU, a
+/// driver without the attribute) is said once in `said_odr`'s words and is
+/// not fatal: reads go on at whatever rate the device has.
+fn open_imu(cfg: &Config, said_odr: &mut String) -> Option<Box<dyn ImuReader + Send>> {
     let imu = match &cfg.imu {
         ImuSource::Off => return None,
         ImuSource::Auto => sysfs::IioImu::discover(Path::new(ROOT)),
         ImuSource::Dir(d) => sysfs::IioImu::open_dir(d),
     }?;
+    let failed: Vec<String> = imu
+        .set_odr(lsm6ds3::ODR_HZ)
+        .into_iter()
+        .filter_map(|(dev, r)| r.err().map(|e| format!("{dev}: {e}")))
+        .collect();
+    let msg = failed.join("; ");
+    if !msg.is_empty() && msg != *said_odr {
+        eprintln!("telemetryd: cannot set the IMU to {} Hz ({msg}); reading it at its current rate", lsm6ds3::ODR_HZ);
+    }
+    *said_odr = msg;
     Some(Box::new(imu))
 }
 
@@ -259,7 +274,8 @@ fn sensor_loop(cfg: Config, latest: Arc<Mutex<Latest>>) {
     const LOST_AFTER: Duration = Duration::from_secs(5);
     const SEARCH_EVERY: Duration = Duration::from_secs(10);
 
-    let mut imu = open_imu(&cfg);
+    let mut said_odr = String::new();
+    let mut imu = open_imu(&cfg, &mut said_odr);
     let mut imu_since = Instant::now(); // when `imu` was opened
     let mut flow = open_flow(&cfg);
     match &imu {
@@ -284,7 +300,7 @@ fn sensor_loop(cfg: Config, latest: Arc<Mutex<Latest>>) {
 
         if imu.is_none() && cfg.imu != ImuSource::Off && last_search.elapsed() >= SEARCH_EVERY {
             last_search = Instant::now();
-            imu = open_imu(&cfg);
+            imu = open_imu(&cfg, &mut said_odr);
             imu_since = Instant::now();
             if imu.is_some() {
                 eprintln!("telemetryd: IMU found");

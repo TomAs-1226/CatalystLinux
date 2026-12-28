@@ -57,6 +57,17 @@ pub fn pick_frequency(available: &[(f64, String)], wanted_hz: f64) -> Option<&(f
     at_least.or_else(|| available.iter().max_by(|a, b| a.0.total_cmp(&b.0)))
 }
 
+/// The available rate nearest `wanted_hz` (the faster of two equally near).
+/// `None` when nothing is available or `wanted_hz` is not a positive number.
+pub fn nearest_frequency(available: &[(f64, String)], wanted_hz: f64) -> Option<&(f64, String)> {
+    if !(wanted_hz.is_finite() && wanted_hz > 0.0) {
+        return None;
+    }
+    available
+        .iter()
+        .min_by(|a, b| (a.0 - wanted_hz).abs().total_cmp(&(b.0 - wanted_hz).abs()).then(b.0.total_cmp(&a.0)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -105,5 +116,19 @@ mod tests {
         assert!(pick_frequency(&avail, 0.0).is_none());
         assert!(pick_frequency(&avail, f64::NAN).is_none());
         assert!(pick_frequency(&[], 104.0).is_none());
+    }
+
+    #[test]
+    fn nearest_frequency_choice() {
+        let avail = parse_available("12.500 26.000 52.000 104.000 208.000 416.000\n");
+        assert_eq!(nearest_frequency(&avail, 416.0).unwrap().1, "416.000");
+        assert_eq!(nearest_frequency(&avail, 400.0).unwrap().1, "416.000");
+        assert_eq!(nearest_frequency(&avail, 150.0).unwrap().1, "104.000");
+        assert_eq!(nearest_frequency(&avail, 156.0).unwrap().1, "208.000", "a tie goes to the faster");
+        assert_eq!(nearest_frequency(&avail, 6664.0).unwrap().1, "416.000");
+        assert_eq!(nearest_frequency(&avail, 1.0).unwrap().1, "12.500");
+        assert!(nearest_frequency(&avail, 0.0).is_none());
+        assert!(nearest_frequency(&avail, f64::INFINITY).is_none());
+        assert!(nearest_frequency(&[], 416.0).is_none());
     }
 }

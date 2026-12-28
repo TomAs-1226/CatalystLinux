@@ -8,7 +8,8 @@
 //!
 //! - [`Lsm6ds3::find`] finds the pair; [`Lsm6ds3::read_oneshot`] reads one
 //!   [`Reading`] through sysfs (`(raw + offset) * scale` into m/s² and
-//!   rad/s — slow on this driver, see there); [`Lsm6ds3::set_sampling_frequency`].
+//!   rad/s — slow on this driver, see there); [`Lsm6ds3::set_odr`] sets the
+//!   output data rate of each device to the nearest it offers ([`ODR_HZ`]).
 //! - [`Stream`] (Linux) reads the chip's FIFO through `/dev/iio:deviceN`:
 //!   the way to read it continuously.
 //! - [`Mount`] rotates the chip's axes into the robot frame (x forward,
@@ -35,10 +36,16 @@ pub use buffer::{Pairer, ScanLayout, ScanType, TimedSample};
 #[cfg(target_os = "linux")]
 pub use buffer::Stream;
 pub use error::{Error, Result};
-pub use imu::{Lsm6ds3, Reading, PART};
+pub use imu::{Lsm6ds3, OdrReport, Reading, PART};
 pub use mount::Mount;
 pub use whoami::{Diagnosis, WhoAmI, WHO_AM_I_LSM6DS3TR_C, WHO_AM_I_REG};
 
 /// The board's sysfs and device roots, for callers that do not override them.
 pub const SYS_ROOT: &str = "/sys";
 pub const DEV_ROOT: &str = "/dev";
+
+/// The output data rate the Arc's services run the IMU at, Hz: the fastest
+/// st_lsm6dsx offers for this part. The driver's default after probe is its
+/// slowest (12.5 Hz), and a sysfs one-shot read waits on the order of a sample
+/// period, so the default makes both the stream and one-shot reads slow.
+pub const ODR_HZ: f64 = 416.0;

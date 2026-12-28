@@ -41,7 +41,7 @@ ghostd — Catalyst Ghost on the Arc
         --imu <mount>         read the Arc's own LSM6DS3 and fuse it (its gyro, and
                               its accelerometer for hits). <mount> maps robot
                               x,y,z to chip axes, e.g. x,y,z or -y,x,z
-        --imu-hz <n>          IMU sample rate (default 208)
+        --imu-hz <n>          IMU sample rate, the nearest the chip offers (default 208)
         --hz <n>              loop rate (default 50)
 
   ghostd calibrate --flow <spidev> --rio <address> [--push-metres 1.5] [--strafe-metres 1.0]
@@ -362,10 +362,16 @@ fn open_imu(mount: lsm6ds3::Mount, hz: f64) -> Result<std::sync::mpsc::Receiver<
     use std::path::Path;
     let mut imu = lsm6ds3::Lsm6ds3::find(Path::new("/sys")).map_err(|e| format!("--imu: {e}"))?;
     imu.mount = mount;
-    let rate = imu.set_sampling_frequency(hz).map_err(|e| format!("--imu-hz: {e}"))?;
+    // Each device separately; a rate that will not set (the buffer busy,
+    // say) leaves that device at its old rate and is only reported.
+    let rate = imu.set_odr(hz);
     let mut stream = lsm6ds3::Stream::open(&imu, Path::new("/dev")).map_err(|e| format!("--imu: {e}"))?;
     let (tx, rx) = std::sync::mpsc::sync_channel(1024);
-    eprintln!("ghostd: Arc IMU at {:.0} Hz", rate.1);
+    if rate.ok() {
+        eprintln!("ghostd: Arc IMU streaming, {}", rate.describe());
+    } else {
+        eprintln!("ghostd: Arc IMU streaming, --imu-hz {hz}: {}", rate.describe());
+    }
     std::thread::spawn(move || loop {
         match stream.read(Duration::from_millis(100)) {
             Ok(batch) => {

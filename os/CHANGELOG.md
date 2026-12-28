@@ -10,6 +10,12 @@ A section starts `## <version>`, optionally `· <date>`. `### ` groups its
 lines; each line is a `- ` bullet, short and in plain words. Anything before
 the first section (this introduction) is not shown.
 
+## 1.8.3
+
+### Fixed
+- The IMU read slowly (about 10 Hz on the demo page) because the driver starts it at 12.5 Hz and every sysfs read waits on a sample. `catalyst-demo` and `telemetryd` now set the accelerometer and the gyro to 416 Hz at startup (each on its own; a failure is logged once and is not fatal), and ghostd's `--imu-hz` no longer stops ghostd's IMU when a rate will not set.
+- `catalyst-demo` reads the IMU from the chip's FIFO and publishes `/Catalyst/Demo/IMU/*` at 100 Hz, the mean of the samples since the last update, and fuses every sample. When another program holds the IMU's buffer (ghostd with `--imu`) it reads one-shot instead and tries again every 10 s; it gives the buffer up for 15 s when ghostd starts, and finds the IMU again if it goes away.
+
 ## 1.8.2
 
 A page for the demo on the board itself, the demo running at boot, and a redrawn status page. The IMU fix is also corrected: the real cause was the `PCLK_SPI1` (apb) clock gate, not the `spiclk` mux.

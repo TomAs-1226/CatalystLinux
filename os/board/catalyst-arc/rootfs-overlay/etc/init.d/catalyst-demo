@@ -1,6 +1,7 @@
 #!/sbin/openrc-run
-# catalyst-demo: the Arc showing itself off. Publishes its live IMU fusion
-# (10 Hz) and its benchmark results under /Catalyst/Demo to the board's own
+# catalyst-demo: the Arc showing itself off. Publishes its live IMU (100 Hz,
+# read from the chip's FIFO at 416 Hz), the fused pose (10 Hz) and its
+# benchmark results under /Catalyst/Demo to the board's own
 # NT server (catalyst-nt-web), whose page at http://<arc>:5806/ shows them.
 #
 # The benchmark suite loads a core for a few seconds, so it runs once about

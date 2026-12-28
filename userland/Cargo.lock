@@ -426,6 +426,7 @@ dependencies = [
  "benchmark",
  "catalyst-nt",
  "imu-fusion",
+ "lsm6ds3",
  "sensor-merge",
 ]
 
@@ -3437,6 +3438,7 @@ dependencies = [
  "benchmark",
  "flow-sensor",
  "imu-fusion",
+ "lsm6ds3",
  "sensor-merge",
  "serde",
  "serde_json",
