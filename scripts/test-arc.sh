@@ -40,7 +40,7 @@ if command -v shellcheck >/dev/null 2>&1; then
 	if shellcheck -s sh -S error "$OV"/etc/init.d/catalyst-can "$OV"/usr/sbin/catalyst-can-set \
 		"$OV"/usr/bin/catalyst-status "$OV"/etc/init.d/catalyst-ghostd "$OV"/etc/init.d/catalyst-arc-run \
 		"$OV"/etc/init.d/catalyst-telemetryd; then
-		ok "shellcheck (errors) on the 1.7.0 scripts"
+		ok "shellcheck (errors) on the Arc scripts"
 	else
 		bad "shellcheck"
 	fi
@@ -52,7 +52,7 @@ mkdir -p "$R/etc/catalyst" "$R/proc" "$R/sys/class/thermal/thermal_zone0" \
 	"$R/sys/class/net/eth0" "$R/sys/class/net/can0" "$R/sys/rk_amp" "$R/ip" \
 	"$R/sys/bus/iio/devices/iio:device0" "$R/sys/bus/iio/devices/iio:device1" \
 	"$R/sys/bus/iio/devices/iio:device2" "$R/dev" "$R/run/catalyst"
-printf 'version=1.7.0-arc\nbuild=1\n' >"$R/etc/catalyst/version"
+printf 'version=1.8.0-arc\nbuild=1\n' >"$R/etc/catalyst/version"
 echo "1234.56 2000.00" >"$R/proc/uptime"
 echo "0.15 0.10 0.05 1/80 321" >"$R/proc/loadavg"
 echo 48250 >"$R/sys/class/thermal/thermal_zone0/temp"
@@ -77,7 +77,7 @@ touch "$R/sys/rk_amp/boot_cpu" "$R/dev/rpmsg_ctrl0"
 printf 'phase=fixed\nmode=classic\nbitrate=1000000\nlisten_only=no\nsince=5\n' >"$R/run/catalyst/can"
 
 cat >"$T/want" <<'EOF'
-version: 1.7.0-arc
+version: 1.8.0-arc
 uptime: 1234s
 load: 0.15 0.10 0.05
 temp: 48.2 C
