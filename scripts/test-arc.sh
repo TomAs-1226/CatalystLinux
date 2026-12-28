@@ -70,7 +70,7 @@ mkdir -p "$R/etc/catalyst" "$R/proc" "$R/sys/class/thermal/thermal_zone0" \
 	"$R/sys/bus/iio/devices/iio:device0" "$R/sys/bus/iio/devices/iio:device1" \
 	"$R/sys/bus/iio/devices/iio:device2" "$R/dev" "$R/run/catalyst" \
 	"$R/sys/devices/system/cpu/cpu0/cpufreq" "$R/sys/class/thermal/cooling_device0" "$R/data/catalyst"
-printf 'version=1.8.3-arc\nbuild=1\n' >"$R/etc/catalyst/version"
+printf 'version=1.8.4-arc\nbuild=1\n' >"$R/etc/catalyst/version"
 echo "1234.56 2000.00" >"$R/proc/uptime"
 echo "0.15 0.10 0.05 1/80 321" >"$R/proc/loadavg"
 echo 48250 >"$R/sys/class/thermal/thermal_zone0/temp"
@@ -102,7 +102,7 @@ printf 'SERIAL=ab12\nQUALIFIED_KHZ=1416000\nMAX=auto\n' >"$R/data/catalyst/cpu.c
 printf 'phase=fixed\nmode=classic\nbitrate=1000000\nlisten_only=no\nsince=5\n' >"$R/run/catalyst/can"
 
 cat >"$T/want" <<'EOF'
-version: 1.8.3-arc
+version: 1.8.4-arc
 uptime: 1234s
 load: 0.15 0.10 0.05
 temp: 48.2 C
