@@ -38,6 +38,8 @@ members = [
     "crates/telemetryd",
     # catalyst-cpu: the Arc's CPU clock, qualified by stress test (docs/arc-performance.md).
     "crates/arc-cpu",
+    # The Arc's background job service: work FrcCatalyst offloads over NT.
+    "apps/arc-jobs",
 ]
 
 [workspace.package]
@@ -80,6 +82,12 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# arc-jobs on the board: the device build, but a panicking job is caught and
+# answered instead of ending the service (docs/arc-jobs-契约.md).
+[profile.arc-jobs]
+inherits = "release"
+panic = "unwind"
 
 # Rendering in a debug build is too slow to judge motion by; optimise the
 # pixel code even while the rest stays debuggable.

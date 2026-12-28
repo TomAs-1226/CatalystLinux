@@ -22,6 +22,8 @@
 #     core 0, and a board without cpufreq.
 #  9. The core plan (cpus.sh): ghostd on core 1 at SCHED_FIFO, telemetryd off
 #     it, bad values ignored, and nothing pinned without taskset.
+# 10. catalyst-arc-jobs: off without a robot address, the address from the team,
+#     its arguments from its config and the core plan, unsafe values refused.
 # (arc-run, the .arc runtime, is userland/crates/arc-runtime: `cargo test`;
 # the CAN prober's decisions are userland/crates/arc-can's `cargo test`;
 # catalyst-cpu's are userland/crates/arc-cpu's.)
@@ -47,7 +49,8 @@ if command -v shellcheck >/dev/null 2>&1; then
 	# openrc-run scripts are sh with a few names defined by OpenRC.
 	if shellcheck -s sh -S error "$OV"/etc/init.d/catalyst-can "$OV"/usr/sbin/catalyst-can-set \
 		"$OV"/usr/bin/catalyst-status "$OV"/etc/init.d/catalyst-ghostd "$OV"/etc/init.d/catalyst-arc-run \
-		"$OV"/etc/init.d/catalyst-telemetryd "$OV"/etc/init.d/catalyst-perf "$OV"/usr/lib/catalyst/cpus.sh; then
+		"$OV"/etc/init.d/catalyst-telemetryd "$OV"/etc/init.d/catalyst-perf "$OV"/usr/lib/catalyst/cpus.sh \
+		"$OV"/etc/init.d/catalyst-arc-jobs; then
 		ok "shellcheck (errors) on the Arc scripts"
 	else
 		bad "shellcheck"
@@ -462,6 +465,61 @@ else
 fi
 got=$(TASKSET="$T/missing"; CHRT="$T/missing"; plan ghost "$T/on.conf" | cut -d' ' -f1-3)
 if [ "$got" = "run: /usr/bin/ghostd run" ]; then ok "core plan: without taskset and chrt, unpinned"; else bad "core plan: no taskset: $got"; fi
+
+# --- 10. catalyst-arc-jobs: needs a robot address, follows the core plan ---
+jobsrc() {
+	# $1 config, $2 robot file, $3 cpus.conf, $4 cpus.sh (missing: none).
+	CATALYST_ARC_JOBS_CONF="$1" CATALYST_ROBOT_FILE="$2" CATALYST_CPUS_CONF="$3" CATALYST_CPUS_SH="${4:-$T/no-cpus.sh}" sh -c '
+		einfo() { echo "info: $*"; }; eerror() { echo "error: $*"; }
+		default_start() { echo "run: $command $command_args"; }
+		. "$0"; start' "$OV/etc/init.d/catalyst-arc-jobs"
+}
+J="--can can0 --logs /data/catalyst/logs --queue 16 --log-total-mb 1024 --log-cap-mb 256 --pose-topic /Catalyst/Ghost/Rebuilt/Pose"
+if jobsrc "$T/none.conf" "$T/norobot" "$T/nocpus" | grep -q '^info: arc-jobs has no robot address'; then
+	ok "arc-jobs off without a robot address"
+else
+	bad "arc-jobs off without a robot address"
+fi
+echo 5805 >"$T/robot"
+want="run: /usr/bin/arc-jobs serve --rio 10.58.5.2 --cpus 2 $J"
+if [ "$(jobsrc "$T/none.conf" "$T/robot" "$T/nocpus")" = "$want" ]; then ok "arc-jobs: the team gives the robot"; else bad "arc-jobs: team"; jobsrc "$T/none.conf" "$T/robot" "$T/nocpus"; fi
+if [ "$(jobsrc "$OV/etc/catalyst/arc-jobs.conf.example" "$T/robot" "$T/nocpus")" = "$want" ]; then
+	ok "arc-jobs example as shipped = the defaults"
+else
+	bad "arc-jobs example as shipped = the defaults"; jobsrc "$OV/etc/catalyst/arc-jobs.conf.example" "$T/robot" "$T/nocpus"
+fi
+echo 10.12.34.78 >"$T/robot-ip"
+if jobsrc "$T/none.conf" "$T/robot-ip" "$T/nocpus" | grep -q -- '--rio 10.12.34.2 '; then ok "arc-jobs: a 10.TE.AM.x address gives .2"; else bad "arc-jobs: 10.TE.AM.x"; fi
+printf 'CATALYST_JOBS_CPUS="1-2"\n' >"$T/cpus.conf"
+if jobsrc "$T/none.conf" "$T/robot" "$T/cpus.conf" | grep -q -- '--cpus 1-2 '; then ok "arc-jobs: cores from cpus.conf"; else bad "arc-jobs: cpus.conf"; fi
+printf 'ENABLED=no\n' >"$T/j-off.conf"
+if jobsrc "$T/j-off.conf" "$T/robot" "$T/nocpus" | grep -q '^info: arc-jobs is off'; then ok "arc-jobs ENABLED=no"; else bad "arc-jobs ENABLED=no"; fi
+printf 'RIO=roborio-5805-frc.local\nCPUS=1,2\nWORKERS=2\nCAN=none\nPOSE_TOPIC=\n' >"$T/j-on.conf"
+want="run: /usr/bin/arc-jobs serve --rio roborio-5805-frc.local --cpus 1,2 --can none --logs /data/catalyst/logs --workers 2 --queue 16 --log-total-mb 1024 --log-cap-mb 256 --pose-topic none"
+if [ "$(jobsrc "$T/j-on.conf" "$T/norobot" "$T/nocpus")" = "$want" ]; then ok "arc-jobs settings from its config"; else bad "arc-jobs settings"; jobsrc "$T/j-on.conf" "$T/norobot" "$T/nocpus"; fi
+for v in 'RIO="10.0.0.2;reboot"' 'CPUS="2 --rio x"' "LOGS='\$(id)'" 'QUEUE="1|sh"'; do
+	printf 'RIO=10.0.0.2\n%s\n' "$v" >"$T/j-bad.conf"
+	if out=$(jobsrc "$T/j-bad.conf" "$T/norobot" "$T/nocpus"); then bad "arc-jobs should refuse $v"; else
+		echo "$out" | grep -q '^error: .*characters it may not' && ok "arc-jobs refuses $v" || bad "arc-jobs refuses $v ($out)"
+	fi
+done
+printf 'CATALYST_JOBS_CPUS=2;reboot\n' >"$T/cpus-bad.conf"
+if out=$(jobsrc "$T/none.conf" "$T/robot" "$T/cpus-bad.conf"); then bad "arc-jobs should refuse a bad cpus.conf"; else ok "arc-jobs refuses a bad cpus.conf"; fi
+echo '5805; reboot' >"$T/robot-bad"
+if jobsrc "$T/none.conf" "$T/robot-bad" "$T/nocpus" | grep -q '^info: arc-jobs has no robot address'; then ok "arc-jobs ignores a robot file it cannot use"; else bad "arc-jobs: bad robot file"; fi
+# With the core plan's cpus.sh (a stand-in here): its cores, and its taskset wrapper.
+printf 'cpus_get() { [ "$1" = CPU_PLAN ] && echo "${PLAN:-on}" || echo 2; }\ncpus_wrap() { command_args="-c 2 $command $command_args"; command=/usr/bin/taskset; }\n' >"$T/cpus.sh"
+want="run: /usr/bin/taskset -c 2 /usr/bin/arc-jobs serve --rio 10.58.5.2 --cpus 2 $J"
+if [ "$(jobsrc "$T/none.conf" "$T/robot" "$T/nocpus" "$T/cpus.sh")" = "$want" ]; then ok "arc-jobs follows the core plan's cpus.sh"; else bad "arc-jobs: cpus.sh"; jobsrc "$T/none.conf" "$T/robot" "$T/nocpus" "$T/cpus.sh"; fi
+export PLAN=off
+if jobsrc "$T/none.conf" "$T/robot" "$T/nocpus" "$T/cpus.sh" | grep -q -- '--cpus'; then bad "arc-jobs: plan off still pins"; else ok "arc-jobs: core plan off, not pinned"; fi
+unset PLAN
+# With the real cpus.sh and the shipped cpus.conf: core 2, by taskset and by --cpus.
+printf '#!/bin/sh\n' >"$T/taskset"; chmod +x "$T/taskset"
+want="run: $T/taskset -c 2 /usr/bin/arc-jobs serve --rio 10.58.5.2 --cpus 2 $J"
+got=$(CATALYST_CPUS_LOCAL="$T/nolocal" CATALYST_TASKSET="$T/taskset" \
+	jobsrc "$T/none.conf" "$T/robot" "$OV/etc/catalyst/cpus.conf" "$OV/usr/lib/catalyst/cpus.sh")
+if [ "$got" = "$want" ]; then ok "arc-jobs with the real core plan: core 2"; else bad "arc-jobs real core plan: $got"; fi
 
 echo
 if [ "$fail" -eq 0 ]; then echo "test-arc: all passed"; else echo "test-arc: $fail failed"; exit 1; fi

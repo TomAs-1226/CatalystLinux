@@ -15,6 +15,7 @@ for f in etc/init.d/catalyst-early etc/init.d/catalyst-late etc/init.d/catalyst-
 	etc/init.d/catalyst-net etc/init.d/catalyst-ssh etc/init.d/catalyst-usb etc/init.d/catalyst-zram \
 	etc/init.d/catalyst-can etc/init.d/catalyst-ghostd etc/init.d/catalyst-arc-run \
 	etc/init.d/catalyst-telemetryd etc/init.d/catalyst-perf \
+	etc/init.d/catalyst-arc-jobs \
 	usr/sbin/catalyst-grow-data usr/sbin/catalyst-net usr/sbin/catalyst-ssh-toggle usr/sbin/catalyst-usb \
 	usr/sbin/catalyst-can-set usr/bin/catalyst-status; do
 	chmod 0755 "$TARGET_DIR/$f"
@@ -30,8 +31,10 @@ mkdir -p "$TARGET_DIR/data"
 #             clock and core plan (catalyst-perf, before what follows), the CAN bus,
 #             Catalyst Ghost (which stays off until /data/catalyst/ghostd.conf
 #             turns it on), the robot program (/data/catalyst/autorun.arc,
-#             when there is one, signed or explicitly allowed unsigned), and
-#             the read-only telemetry dashboard on port 5805
+#             when there is one, signed or explicitly allowed unsigned),
+#             the read-only telemetry dashboard on port 5805, and the
+#             background jobs the robot program calls (arc-jobs, once the
+#             robot's address is known)
 #
 # Buildroot's stock set (two dozen services meant for a general machine,
 # several of which fail on a read-only root) is replaced outright.
@@ -53,6 +56,7 @@ link default catalyst-can
 link default catalyst-ghostd
 link default catalyst-arc-run
 link default catalyst-telemetryd
+link default catalyst-arc-jobs
 link shutdown killprocs
 link shutdown mount-ro
 
