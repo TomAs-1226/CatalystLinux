@@ -89,7 +89,11 @@ bash "$HERE/scripts/check-arc-dts.sh" "$KSRC" | tee "$BUILD/out/dts-check.txt"
 # And whether every line of linux.fragment made it into the kernel's .config.
 sh "$HERE/scripts/check-arc-kconfig.sh" "$KSRC/.config" | tee "$BUILD/out/kconfig-check.txt"
 
-img="$(ls "$OUTPUT/images"/catalyst-linux-*.img | head -n 1)"
+# The image of the version just built: an older one left in images/ by a
+# previous build must never be the one copied out.
+version="$(sed -n 's/^version=//p' "$OUTPUT/target/etc/catalyst/version")"
+img="$OUTPUT/images/catalyst-linux-$version.img"
+[ -s "$img" ] || { echo "no image for $version in $OUTPUT/images" >&2; exit 1; }
 cp -f "$img" "$BUILD/out/"
 name="$(basename "$img")"
 (cd "$BUILD/out" && sha256sum "$name" >"$name.sha256")
