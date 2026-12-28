@@ -22,6 +22,7 @@ The Catalyst Arc as a real sensor board: its own IMU, CAN FD found by itself, a 
 - A live dashboard at `http://<the Arc's address>:5805`: IMU, CAN, temperature, CPU and memory, read-only. It loads nothing from the internet. Benchmarks on it are off unless the config turns them on.
 - `catalyst-bench` measures the board: NEON, AES, memory and the pose filter.
 - The board's Cortex-M0 runs real-time firmware (RT-Thread): microsecond timestamps, four quadrature encoders on DI1–DI8, and a heartbeat to Linux over rpmsg. A loader checks the firmware before starting the core, so the M0 never runs a bad image. `m0ctl` talks to it; `catalyst-status m0` shows its state. The IMU and CAN stay with Linux for now.
+- Background jobs for the robot program: `arc-jobs` takes work from FrcCatalyst over NetworkTables (`/Catalyst/Arc/Jobs`) and answers on the Arc's own core: a route around obstacles, smoothing a recorded Ghost drive, the CAN bus's health, a black-box recorder of the bus and the Arc's pose, and the board's status. It starts once the Arc knows the robot (the team in `/data/catalyst/robot`, or `/data/catalyst/arc-jobs.conf`). `arc-jobs call '{"id":1,"job":"sys.status"}'` tries it without a robot.
 - The CAN sniffer listens only: per-device rates, bus load (CAN FD frames counted at their real length), devices gone quiet, duplicate ids and the robot's heartbeat, with candump logs. The old motor gateway is gone.
 
 ### Catalyst Ghost

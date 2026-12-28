@@ -1,0 +1,15 @@
+config BR2_PACKAGE_CATALYST_ARC_JOBS
+	bool "catalyst-arc-jobs"
+	depends on BR2_PACKAGE_HOST_RUSTC_TARGET_ARCH_SUPPORTS
+	select BR2_PACKAGE_HOST_RUSTC
+	help
+	  arc-jobs (userland/apps/arc-jobs), the Arc's background job
+	  service: the robot program (FrcCatalyst) sends work over
+	  NetworkTables on /Catalyst/Arc/Jobs and the Arc answers (path
+	  planning, Ghost smoothing, CAN health from a listen-only
+	  listener, a black-box recorder, system status). See
+	  docs/arc-jobs-契约.md. Cross-built with cargo.
+
+	  The service catalyst-arc-jobs starts at boot once it knows the
+	  robot's address; settings in /data/catalyst/arc-jobs.conf (see
+	  /etc/catalyst/arc-jobs.conf.example).

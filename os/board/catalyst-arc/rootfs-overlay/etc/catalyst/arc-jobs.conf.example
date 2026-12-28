@@ -1,0 +1,42 @@
+# arc-jobs, the Arc's background job service: what catalyst-arc-jobs starts.
+# The robot program (FrcCatalyst) sends it work over NetworkTables; see
+# docs/arc-jobs-契约.md.
+#
+# It runs without this file, with the values below, as soon as it knows the
+# robot's address (RIO here, or the team in /data/catalyst/robot). To change
+# them:
+#
+#   cp /etc/catalyst/arc-jobs.conf.example /data/catalyst/arc-jobs.conf
+#   vi /data/catalyst/arc-jobs.conf
+#   rc-service catalyst-arc-jobs restart
+#
+# It is read by /bin/sh: NAME=value, no spaces round the =. Values may hold
+# only letters, digits and . , : / + - _
+
+# no to leave it off.
+ENABLED=yes
+
+# The robot's address: the Systemcore or roboRIO, 10.TE.AM.2. Empty takes it
+# from the team in /data/catalyst/robot; with neither, the service stays off.
+RIO=
+
+# The cores to run on, e.g. 2 or 1,2. Empty follows the Arc's core plan
+# (CATALYST_JOBS_CPUS in /etc/catalyst/cpus.conf; core 2 when it does not say).
+CPUS=
+# Worker threads; empty for one per core above.
+WORKERS=
+# Requests that may wait; more are answered "busy".
+QUEUE=16
+
+# The CAN interface to listen to (receive only, never sends), or none.
+CAN=can0
+
+# The black-box recorder (log.start / log.stop): where logs go, all of them
+# together at most LOG_TOTAL_MB (the oldest are deleted to make room), and
+# one log at most LOG_CAP_MB.
+LOGS=/data/catalyst/logs
+LOG_TOTAL_MB=1024
+LOG_CAP_MB=256
+
+# The fused pose a log records alongside the CAN bus (ghostd's), or none.
+POSE_TOPIC=/Catalyst/Ghost/Rebuilt/Pose
