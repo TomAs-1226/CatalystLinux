@@ -10,6 +10,26 @@ A section starts `## <version>`, optionally `· <date>`. `### ` groups its
 lines; each line is a `- ` bullet, short and in plain words. Anything before
 the first section (this introduction) is not shown.
 
+## 1.8.5
+
+The demo's pose comes to rest again when the board is put down after being moved, the Cortex-M0 finally talks to Linux, and the demo page shows its numbers in units you can read.
+
+### Fixed
+- Moved and set back down, the demo's pose kept running at about 9.5 m/s (batch 7). Turning the board faster than the gyro's ±245 °/s range lost a few degrees of tilt, the rest check needed the tilt to be right, and the tilt was only corrected slowly while the board was not at rest, so the board never counted as still again and the leaked gravity kept pushing. After a turn like that, a quiet gyro and a steady accelerometer at 1 g now reset the tilt and count as rest, and rest is seen within about half a second of being set down (1.8.4: three seconds or never). A simulated pick-up, carry and put-down with the chip's real range, noise and bias is now a test.
+- A velocity nothing has confirmed for 2.5 s (no flow, no AprilTag, no stop) now fades out over about two seconds and never exceeds 6 m/s, so a wrong one cannot carry the pose off at metres per second.
+- The IMU is set to ±8 g and ±1000 °/s at startup (catalyst-demo, ghostd) instead of the driver's ±2 g and ±245 °/s, which a robot's spin, a hand or a knock goes past.
+- The demo page (5806): the IMU numbers changed 100 times a second and the gyro's graph stretched its own noise to full height, so a still board looked jumpy. The numbers now update four times a second with their spread (σ) beside them, the gyro is in °/s, and the graphs really show 12 s (they showed 1.2 s). The fusion benchmark read "0.00 ms"; it is shown in µs. ω is in °/s.
+- The rest check now also works on telemetryd's 10 Hz shared IMU stream (5805).
+
+### New
+- The A7 completes the rpmsg handshake with the Cortex-M0: the new `catalyst-m0` service (on by default) makes the `rpmsg-raw` endpoint, keeps the link alive and reconnects. `catalyst-m0 ping` and `catalyst-m0 status` check it, and the status page (5805) shows the M0's link, heartbeat and round trip.
+- catalyst-demo can take corrections for its pose, both off by default: the floor flow sensor on the FLOW header (`FLOW=/dev/spidev1.1` in `/data/catalyst/demo.conf`, with its scale, axes, offset and rotation sign, which need calibrating on the robot) and a Limelight's AprilTag pose from the robot's NetworkTables (`TAGS=10.TE.AM.2`). The page says what corrects the pose: "imu only · drifts", "flow-aided · relative" or "corrected · apriltags", and why.
+- The demo publishes the IMU's sample rate and whether it reads the FIFO (`/Catalyst/Demo/IMU/Rate`, `IMU/Source`), and `Health` has two more values: what corrects the pose, and whether the velocity is being damped.
+
+### Known limits
+- An IMU alone cannot bring the pose back to where it started: every movement leaves some error in the position, and only AprilTags remove it. Flow makes the drift slow but is still relative. `ok` needs AprilTags.
+- Whether a flow sensor is fitted, and its calibration, are not known yet; the M0 link has not run on a board yet.
+
 ## 1.8.4
 
 The demo's pose stays put while the board sits still, instead of running off by hundreds of metres a minute; the page says plainly that it is not corrected.
