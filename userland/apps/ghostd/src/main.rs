@@ -370,6 +370,10 @@ fn open_imu(mount: lsm6ds3::Mount, hz: f64) -> Result<std::sync::mpsc::Receiver<
         // Each device separately; a rate that will not set (the buffer busy,
         // say) leaves that device at its old rate and is only reported.
         let rate = imu.set_odr(hz);
+        let range = imu.set_ranges();
+        if !range.ok() {
+            eprintln!("ghostd: Arc IMU range: {} (not fatal)", range.describe_ranges());
+        }
         let stream = lsm6ds3::Stream::open(&imu, Path::new("/dev")).map_err(|e| format!("--imu: {e}"))?;
         if rate.ok() {
             eprintln!("ghostd: Arc IMU streaming, {}", rate.describe());

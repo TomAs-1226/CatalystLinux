@@ -179,6 +179,24 @@ pub struct MergeParams {
     /// Flow seen within this many seconds counts as reporting, and the
     /// zero-velocity update stands down.
     pub flow_fresh_s: f64,
+    /// Nothing has told the filter its velocity (a flow frame, an accepted
+    /// tag, a reset or a zero-velocity update) for this long, seconds (2.5):
+    /// the velocity is the accelerometer's double-integrated guess alone,
+    /// and [`unaided_vel_tau_s`](Self::unaided_vel_tau_s) starts to apply.
+    pub unaided_after_s: f64,
+    /// While unaided, the velocity decays towards zero with this time
+    /// constant, seconds (2.0; 0 or less: no decay), and its magnitude is
+    /// held to [`max_speed`](Self::max_speed). The policy: an IMU alone
+    /// knows the velocity for a second or two after the last time it was
+    /// told it; past that its estimate is mostly integrated error, and an
+    /// error left to run moves the pose by metres every second. Decaying
+    /// it bounds how far a wrong velocity can carry the pose (to about
+    /// `v·τ`), at the price of under-reading a long, steady, unaided drive.
+    /// It changes only the estimate, not its uncertainty, which keeps
+    /// growing as before.
+    pub unaided_vel_tau_s: f64,
+    /// The fastest the robot can go, m/s (6.0), enforced while unaided.
+    pub max_speed: f64,
 }
 
 impl Default for MergeParams {
@@ -202,6 +220,9 @@ impl Default for MergeParams {
             zupt: true,
             zupt_sigma: 0.01,
             flow_fresh_s: 0.5,
+            unaided_after_s: 2.5,
+            unaided_vel_tau_s: 2.0,
+            max_speed: 6.0,
         }
     }
 }
@@ -237,6 +258,15 @@ pub struct Diagnostics {
     pub gyro_bias: [f64; 3],
     /// The tilt the filter keeps, degrees: roll, pitch.
     pub tilt_deg: [f64; 2],
+    /// Seconds since anything told the filter its velocity: a flow frame,
+    /// an accepted tag, a reset or a zero-velocity update.
+    pub since_velocity_fix_s: f64,
+    /// Longer than [`MergeParams::unaided_after_s`]: the velocity is being
+    /// damped (see [`MergeParams::unaided_vel_tau_s`]).
+    pub unaided: bool,
+    /// How often the attitude was set again from the accelerometer after
+    /// being lost ([`GravityParams::relevel_hold_s`]).
+    pub relevels: u32,
 }
 
 /// The filter. See the crate docs.
@@ -279,7 +309,11 @@ impl PoseFuser {
             last_imu_t: None,
             level: Leveler::default(),
             pair,
-            diag: Diagnostics { since_tag_s: f64::INFINITY, ..Diagnostics::default() },
+            diag: Diagnostics {
+                since_tag_s: f64::INFINITY,
+                since_velocity_fix_s: f64::INFINITY,
+                ..Diagnostics::default()
+            },
         }
     }
 
@@ -295,6 +329,8 @@ impl PoseFuser {
             self.predict(dt.min(self.p.max_dt));
             self.t += dt;
             self.diag.since_tag_s += dt;
+            self.diag.since_velocity_fix_s += dt;
+            self.damp_unaided(dt.min(self.p.max_dt));
         }
         match obs {
             Obs::Imu(s) => self.imu(s, None),
@@ -339,6 +375,7 @@ impl PoseFuser {
         self.cov[W][W] = keep_v[2].min(1.0) + 0.05;
         self.diag.initialized = true;
         self.diag.since_tag_s = 0.0;
+        self.diag.since_velocity_fix_s = 0.0;
         self.diag.tags_rejected_in_row = 0;
         self.diag.last_rejected_tag = None;
     }
@@ -462,7 +499,9 @@ impl PoseFuser {
             h[0][VX] = 1.0;
             h[1][VY] = 1.0;
             self.correct([-self.x[VX], -self.x[VY]], h, [[r, 0.0], [0.0, r]]);
+            self.diag.since_velocity_fix_s = 0.0;
         }
+        self.diag.relevels = self.level.relevels();
         lv.ang_vel[2]
     }
 
@@ -488,6 +527,26 @@ impl PoseFuser {
         h[1][VY] = c;
         let r = self.p.flow_sigma.powi(2);
         self.correct([bx - hx, by - hy], h, [[r, 0.0], [0.0, r]]);
+        self.diag.since_velocity_fix_s = 0.0;
+    }
+
+    /// The unaided-velocity policy ([`MergeParams::unaided_vel_tau_s`]).
+    fn damp_unaided(&mut self, dt: f64) {
+        self.diag.unaided = self.diag.since_velocity_fix_s > self.p.unaided_after_s;
+        if !self.diag.unaided {
+            return;
+        }
+        if self.p.unaided_vel_tau_s > 0.0 {
+            let k = (-dt / self.p.unaided_vel_tau_s).exp();
+            self.x[VX] *= k;
+            self.x[VY] *= k;
+        }
+        let v = self.x[VX].hypot(self.x[VY]);
+        if self.p.max_speed > 0.0 && v > self.p.max_speed {
+            let k = self.p.max_speed / v;
+            self.x[VX] *= k;
+            self.x[VY] *= k;
+        }
     }
 
     fn tag(&mut self, pose: Pose2) {
@@ -526,6 +585,7 @@ impl PoseFuser {
         self.diag.tags_rejected_in_row = 0;
         self.diag.last_rejected_tag = None;
         self.diag.since_tag_s = 0.0;
+        self.diag.since_velocity_fix_s = 0.0;
     }
 
     /// The innovation's Mahalanobis distance squared, yᵀ S⁻¹ y.
@@ -1048,6 +1108,292 @@ mod tests {
         let mut f = PoseFuser::new(MergeParams { zupt: false, ..MergeParams::default() });
         feed(&mut f, &mut n, 1.0, [0.0, 0.0]);
         assert!(f.diagnostics().still && !f.diagnostics().zupt);
+    }
+
+    // ---- a real pick-up, carry and put-down (1.8.5) ------------------------
+
+    /// A board picked up, carried, turned and set down again, as the
+    /// LSM6DS3TR-C on the Arc would see it: 416 Hz, the driver's default
+    /// ranges (±2 g, ±245 °/s, so a quick turn and the bump of being put
+    /// down clip), the 1.8.3 board's gyro bias, noise at the datasheet's
+    /// densities (accel 90 µg/√Hz, gyro 4 mdps/√Hz, ~200 Hz bandwidth) and a
+    /// small accelerometer offset. The attitude is written as yaw, pitch and
+    /// roll over time; the gyro reads the body rate that attitude implies and
+    /// the accelerometer `Rᵀ(a + g ẑ)`, so the two always agree.
+    mod pickup {
+        use super::*;
+
+        pub const G: f64 = 9.81;
+        pub const ACC_RANGE: f64 = 2.0 * 9.80665;
+        pub const GYRO_RANGE: f64 = 245.0 * std::f64::consts::PI / 180.0;
+
+        type M3 = [[f64; 3]; 3];
+
+        fn rot(yaw: f64, pitch: f64, roll: f64) -> M3 {
+            let (sy, cy) = yaw.sin_cos();
+            let (sp, cp) = pitch.sin_cos();
+            let (sr, cr) = roll.sin_cos();
+            // Rz(yaw)·Ry(pitch)·Rx(roll): body to world.
+            [
+                [cy * cp, cy * sp * sr - sy * cr, cy * sp * cr + sy * sr],
+                [sy * cp, sy * sp * sr + cy * cr, sy * sp * cr - cy * sr],
+                [-sp, cp * sr, cp * cr],
+            ]
+        }
+
+        fn mul_t(a: &M3, b: &M3) -> M3 {
+            // aᵀ·b
+            let mut m = [[0.0; 3]; 3];
+            for i in 0..3 {
+                for j in 0..3 {
+                    m[i][j] = (0..3).map(|k| a[k][i] * b[k][j]).sum();
+                }
+            }
+            m
+        }
+
+        /// 0 → 1 between `t0` and `t1`, minimum-jerk.
+        pub fn step(t: f64, t0: f64, t1: f64) -> f64 {
+            let u = ((t - t0) / (t1 - t0)).clamp(0.0, 1.0);
+            u * u * u * (10.0 - 15.0 * u + 6.0 * u * u)
+        }
+
+        /// A bump 0 → 1 → 0 between `t0` and `t1`.
+        pub fn bump(t: f64, t0: f64, t1: f64) -> f64 {
+            let u = ((t - t0) / (t1 - t0)).clamp(0.0, 1.0);
+            (std::f64::consts::PI * u).sin().powi(2)
+        }
+
+        /// A motion: attitude (yaw, pitch, roll) and position (world, m)
+        /// as functions of time.
+        pub trait Motion {
+            fn attitude(&self, t: f64) -> [f64; 3];
+            fn position(&self, t: f64) -> [f64; 3];
+            /// A knock at time t (world, m/s², added to the acceleration).
+            fn knock(&self, _t: f64) -> [f64; 3] {
+                [0.0; 3]
+            }
+        }
+
+        /// The true body rate and specific force at `t`.
+        pub fn truth(m: &dyn Motion, t: f64) -> ([f64; 3], [f64; 3]) {
+            let h = 1e-4;
+            let r = |t: f64| {
+                let [y, p, ro] = m.attitude(t);
+                rot(y, p, ro)
+            };
+            let (r0, rm, rp) = (r(t), r(t - h), r(t + h));
+            let mut d = [[0.0; 3]; 3];
+            for i in 0..3 {
+                for j in 0..3 {
+                    d[i][j] = (rp[i][j] - rm[i][j]) / (2.0 * h);
+                }
+            }
+            let w = mul_t(&r0, &d); // [ω]×
+            let omega = [(w[2][1] - w[1][2]) / 2.0, (w[0][2] - w[2][0]) / 2.0, (w[1][0] - w[0][1]) / 2.0];
+            let p = |t: f64| m.position(t);
+            let (p0, pm, pp) = (p(t), p(t - 1e-3), p(t + 1e-3));
+            let k = m.knock(t);
+            let a: Vec<f64> = (0..3).map(|i| (pp[i] - 2.0 * p0[i] + pm[i]) / 1e-6 + k[i]).collect();
+            let aw = [a[0], a[1], a[2] + G];
+            let f = [
+                r0[0][0] * aw[0] + r0[1][0] * aw[1] + r0[2][0] * aw[2],
+                r0[0][1] * aw[0] + r0[1][1] * aw[1] + r0[2][1] * aw[2],
+                r0[0][2] * aw[0] + r0[1][2] * aw[1] + r0[2][2] * aw[2],
+            ];
+            (omega, f)
+        }
+
+        /// A Gaussian-ish sample (sum of uniforms) with standard deviation `sd`.
+        pub fn gauss(n: &mut Noise, sd: f64) -> f64 {
+            // Twelve uniforms in ±1 have variance 12/3 = 4.
+            (0..12).map(|_| n.next(1.0)).sum::<f64>() / 2.0 * sd
+        }
+
+        /// What the chip reports for the truth at `t`.
+        pub fn sensed(m: &dyn Motion, t: f64, n: &mut Noise) -> Sample {
+            let (w, f) = truth(m, t);
+            let bw = 200f64.sqrt();
+            let (sa, sg) = (90e-6 * 9.80665 * bw, (4e-3f64).to_radians() * bw);
+            let offset = [0.04, -0.03, 0.12];
+            let g: Vec<f32> =
+                (0..3).map(|i| (w[i] + BIAS[i] + gauss(n, sg)).clamp(-GYRO_RANGE, GYRO_RANGE) as f32).collect();
+            let a: Vec<f32> =
+                (0..3).map(|i| (f[i] + offset[i] + gauss(n, sa)).clamp(-ACC_RANGE, ACC_RANGE) as f32).collect();
+            Sample { ang_vel: Vec3::new(g[0], g[1], g[2]), lin_acc: Vec3::new(a[0], a[1], a[2]) }
+        }
+
+        /// Picked up at 6 s, carried 0.6 m while being turned 90° and
+        /// tipped 35°, with two quick wrist turns past 245 °/s (a yaw flick,
+        /// and a 45° roll snapped over in 0.12 s and eased back in 0.8 s, so
+        /// what the clipped gyro loses on the way out is not given back on
+        /// the way in), and set down at 9 s with a knock, on a desk tilted a
+        /// little differently.
+        pub struct PickUp;
+
+        pub const UP: f64 = 6.0;
+        pub const DOWN: f64 = 9.0;
+
+        impl Motion for PickUp {
+            fn attitude(&self, t: f64) -> [f64; 3] {
+                let yaw = 90f64.to_radians() * step(t, 6.3, 8.6)
+                    // a flick: ±25° in 0.2 s, ~400 °/s at its peak
+                    + 25f64.to_radians() * bump(t, 7.2, 7.4);
+                let desk = (1.0 - step(t, 6.0, 9.0), step(t, 6.0, 9.0));
+                let pitch = 1.5f64.to_radians() * desk.0 - 0.8f64.to_radians() * desk.1
+                    + 35f64.to_radians() * bump(t, 6.4, 8.6);
+                let roll = 1.0f64.to_radians() * desk.0 + 2.0f64.to_radians() * desk.1
+                    - 20f64.to_radians() * bump(t, 6.8, 8.2)
+                    + 45f64.to_radians() * (step(t, 7.6, 7.72) - step(t, 7.75, 8.55));
+                [yaw, pitch, roll]
+            }
+            fn position(&self, t: f64) -> [f64; 3] {
+                // Hand tremor while carried: 8 Hz, a few millimetres.
+                let held = bump(t, UP, DOWN).sqrt();
+                let tremor = 0.003 * held * (2.0 * std::f64::consts::PI * 8.0 * t).sin();
+                [0.6 * step(t, UP, DOWN) + tremor, 0.2 * bump(t, UP, DOWN), 0.25 * bump(t, UP, DOWN) + tremor]
+            }
+            fn knock(&self, t: f64) -> [f64; 3] {
+                // Set down: 30 m/s² up for 8 ms, past the ±2 g range.
+                if (DOWN..DOWN + 0.008).contains(&t) {
+                    [3.0, -2.0, 30.0]
+                } else {
+                    [0.0; 3]
+                }
+            }
+        }
+
+        /// Feed the motion from `t0` to `t1` at 416 Hz; calls `each` with
+        /// the time and the fuser after every sample.
+        pub fn run(
+            f: &mut PoseFuser,
+            m: &dyn Motion,
+            n: &mut Noise,
+            t0: f64,
+            t1: f64,
+            mut each: impl FnMut(f64, &PoseFuser),
+        ) {
+            let steps = ((t1 - t0) * HZ).round() as usize;
+            for k in 0..steps {
+                let t = t0 + k as f64 / HZ;
+                f.update(1.0 / HZ, Obs::Imu(sensed(m, t, n)));
+                each(t, f);
+            }
+        }
+    }
+
+    #[test]
+    fn the_simulated_board_matches_the_chip() {
+        use pickup::*;
+        // At rest the gyro reads the bias, the accelerometer about +g.
+        let (w, f) = truth(&PickUp, 1.0);
+        assert!(w.iter().all(|v| v.abs() < 1e-6), "{w:?}");
+        assert!((f[2] - G).abs() < 0.01);
+        // The flick goes past the gyro's range, the knock past the
+        // accelerometer's: the real chip clips both.
+        let peak = (0..2000).map(|k| truth(&PickUp, 6.0 + k as f64 * 0.0015).0[2].abs()).fold(0.0, f64::max);
+        assert!(peak > GYRO_RANGE, "{peak}");
+        let knock = truth(&PickUp, DOWN + 0.004).1;
+        assert!(knock[2] > ACC_RANGE, "{knock:?}");
+    }
+
+    /// Batch 7: on the board, after being moved and set back down, the demo
+    /// read vx = −7.76, vy = 5.43 m/s with ω = 0.01 rad/s, and stayed there:
+    /// the zero-velocity update never came back. Set down, the velocity
+    /// must be zero again within about half a second and the pose must stay
+    /// put after that.
+    #[test]
+    fn set_down_after_being_carried_the_velocity_returns_to_zero() {
+        use pickup::*;
+        let mut f = PoseFuser::default();
+        let mut n = Noise::new(2024);
+        let mut worst_carry = 0.0f64;
+        run(&mut f, &PickUp, &mut n, 0.0, DOWN, |_, f| {
+            let (vx, vy, _) = f.velocity();
+            worst_carry = worst_carry.max(vx.hypot(vy));
+        });
+        assert!(f.diagnostics().since_velocity_fix_s < 3.5);
+        let mut zero_at = None;
+        run(&mut f, &PickUp, &mut n, DOWN, DOWN + 0.6, |t, f| {
+            let (vx, vy, _) = f.velocity();
+            if zero_at.is_none() && vx.hypot(vy) < 0.05 && f.diagnostics().zupt {
+                zero_at = Some(t - DOWN);
+            }
+        });
+        let d = f.diagnostics();
+        assert!(zero_at.is_some(), "still moving 0.6 s after being set down: v={:?} {d:?}", f.velocity());
+        assert!(d.still && d.zupt, "{d:?}");
+        eprintln!("set down: zero velocity after {zero_at:?} s, {} re-levels", d.relevels);
+        // And it stays put.
+        let p0 = f.estimate().pose;
+        run(&mut f, &PickUp, &mut n, DOWN + 0.6, DOWN + 20.6, |_, _| {});
+        let p1 = f.estimate().pose;
+        let (vx, vy, _) = f.velocity();
+        assert!(vx.hypot(vy) < 0.01, "v=({vx}, {vy})");
+        assert!((p1.x - p0.x).hypot(p1.y - p0.y) < 0.02, "{p0:?} → {p1:?}");
+        // The attitude is right again: the desk's 2° roll, −0.8° pitch
+        // (to within the accelerometer's offset, ~0.7°).
+        let tilt = f.diagnostics().tilt_deg;
+        assert!((tilt[0] - 2.0).abs() < 1.0 && (tilt[1] + 0.8).abs() < 1.0, "{tilt:?}");
+        // Dead reckoning: never ok, whatever the σ.
+        assert!(!f.estimate().ok);
+        assert!(worst_carry.is_finite());
+    }
+
+    /// The same carry with 1.8.4's rest test (a 1 s mean, no re-levelling,
+    /// no unaided policy): what the board showed in batch 7.
+    #[test]
+    fn with_the_1_8_4_rest_test_the_velocity_stays_large() {
+        use pickup::*;
+        let old = MergeParams {
+            gravity: GravityParams { still_mean_tau_s: 1.0, relevel_hold_s: f64::INFINITY, ..GravityParams::default() },
+            unaided_after_s: f64::INFINITY,
+            ..MergeParams::default()
+        };
+        let mut f = PoseFuser::new(old);
+        let mut n = Noise::new(2024);
+        let mut first_still = None;
+        run(&mut f, &PickUp, &mut n, 0.0, DOWN + 5.0, |t, f| {
+            if t > DOWN && first_still.is_none() && f.diagnostics().zupt {
+                first_still = Some(t - DOWN);
+            }
+        });
+        let (vx, vy, _) = f.velocity();
+        eprintln!("1.8.4 rules: first ZUPT after set-down {first_still:?}, v=({vx:.2}, {vy:.2}) {:?}", f.diagnostics());
+        assert!(first_still.is_none_or(|s| s > 0.6), "{first_still:?}");
+    }
+
+    /// The same carry with nothing ever saying the board stopped (ZUPT off):
+    /// the unaided-velocity policy still keeps a wrong velocity from
+    /// carrying the pose off at metres per second.
+    #[test]
+    fn an_unaided_velocity_decays_instead_of_running_on() {
+        let mut f = PoseFuser::new(MergeParams { zupt: false, ..MergeParams::default() });
+        f.update(0.0, tag(0.0, 0.0, 0.0));
+        // Something put 9.5 m/s into the velocity (the batch-7 reading;
+        // here a flow sensor that then goes quiet).
+        drive(&mut f, (-9.5, 0.0), 0.0, 0.5);
+        let (vx, _, _) = f.velocity();
+        assert!(vx < -9.0, "{vx}");
+        let x0 = f.estimate().pose.x;
+        for _ in 0..3000 {
+            f.update(DT, gyro(0.0));
+        }
+        let d = f.diagnostics();
+        assert!(d.unaided, "{d:?}");
+        let (vx, vy, _) = f.velocity();
+        assert!(vx.hypot(vy) < 0.01, "v=({vx}, {vy})");
+        // 9.5 m/s for the 2.5 s before the policy starts, then at most
+        // 6 m/s decaying with τ = 2 s: about 36 m, where 1.8.4 went on at
+        // 9.5 m/s (285 m in these 30 s).
+        let moved = (f.estimate().pose.x - x0).abs();
+        assert!(moved < 40.0, "{moved}");
+        // A flow frame is a velocity fix: no damping right after it (the
+        // first frame after a long gap only restarts the flow clock).
+        f.update(DT, Obs::Flow { dx: 0.0, dy: 0.0 });
+        f.update(DT, Obs::Flow { dx: 0.01, dy: 0.0 });
+        f.update(DT, gyro(0.0));
+        assert!(!f.diagnostics().unaided);
     }
 
     #[test]

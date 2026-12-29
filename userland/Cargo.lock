@@ -425,8 +425,10 @@ version = "0.1.0"
 dependencies = [
  "benchmark",
  "catalyst-nt",
+ "flow-sensor",
  "imu-fusion",
  "lsm6ds3",
+ "nt4",
  "sensor-merge",
 ]
 

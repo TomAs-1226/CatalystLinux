@@ -55,6 +55,20 @@ impl OdrReport {
         self.accel.is_ok() && self.gyro.is_ok()
     }
 
+    /// For [`Lsm6ds3::set_ranges`]: `accel ±8.0 g, gyro ±1146 °/s` (the
+    /// 16-bit full range), or the error in place of a range.
+    pub fn describe_ranges(&self) -> String {
+        let a = match &self.accel {
+            Ok(r) => format!("±{:.1} g", r / 9.80665),
+            Err(e) => format!("not set ({e})"),
+        };
+        let g = match &self.gyro {
+            Ok(r) => format!("±{:.0} °/s", r.to_degrees()),
+            Err(e) => format!("not set ({e})"),
+        };
+        format!("accel {a}, gyro {g}")
+    }
+
     /// One line for a log: `accel 416 Hz, gyro 416 Hz`, or the error in
     /// place of a rate.
     pub fn describe(&self) -> String {
@@ -190,6 +204,21 @@ impl Lsm6ds3 {
         OdrReport {
             accel: self.accel.set_sampling_frequency_nearest(hz),
             gyro: self.gyro.set_sampling_frequency_nearest(hz),
+        }
+    }
+
+    /// Set the full-scale ranges to at least [`crate::ACCEL_RANGE_MPS2`] and
+    /// [`crate::GYRO_RANGE_RAD_S`] (the narrowest the chip offers that
+    /// reach them), each on its own, and report the range each device then
+    /// has (in the same [`OdrReport`] shape: m/s² and rad/s). st_lsm6dsx
+    /// starts at ±2 g and ±245 °/s: a robot's turn, a carried board's flick
+    /// or a knock goes past them, and a clipped gyro loses attitude for good
+    /// (see `sensor_merge::gravity`). Like the rate, the driver refuses while
+    /// a buffer is enabled, so do this before [`crate::Stream::open`].
+    pub fn set_ranges(&self) -> OdrReport {
+        OdrReport {
+            accel: self.accel.set_range_at_least("in_accel", crate::ACCEL_RANGE_MPS2),
+            gyro: self.gyro.set_range_at_least("in_anglvel", crate::GYRO_RANGE_RAD_S),
         }
     }
 }

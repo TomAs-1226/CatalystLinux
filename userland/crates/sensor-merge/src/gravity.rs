@@ -35,6 +35,20 @@
 //!    is zero, the gyro's bias on all three axes is learnt (time constant
 //!    [`GravityParams::bias_tau_s`]), which is also what slows the heading's
 //!    drift, and the local `|g|` the accelerometer reads is learnt too.
+//! 4. **Re-levelling** (1.8.5). The attitude test above needs the attitude
+//!    to be right, and while the robot is not still the attitude is only
+//!    pulled towards the accelerometer slowly. After a motion that loses
+//!    the attitude (a carried board snapped over faster than the gyro's
+//!    range, a knock), 1.8.4 therefore never saw rest again: gravity leaked
+//!    into the horizontal acceleration and the velocity ran on at metres
+//!    per second (batch 7). Now, once the robot has turned more than
+//!    [`GravityParams::relevel_after_turn_rad`] (or a sensor reached its
+//!    range) since it was last still, a gyro that is quiet and an
+//!    accelerometer that is steady at `|g|` for
+//!    [`GravityParams::relevel_hold_s`] are believed over the attitude: `up`
+//!    is set from the accelerometer and the robot counts as still. The
+//!    steadiness mean is also short now (0.1 s, was 1 s), so rest is seen
+//!    within about half a second of being set down.
 //!
 //! What this does not do: a pure-IMU position still drifts. Accelerometer
 //! noise and the small attitude error left while the robot moves are
@@ -84,8 +98,44 @@ pub struct GravityParams {
     /// Specific force further than this from its own recent mean is motion,
     /// m/s² (0.35). The LSM6DS3's noise is ~0.02 m/s².
     pub still_accel_mps2: f64,
-    /// The time constant of that mean, seconds (1.0).
+    /// The time constant of that mean, seconds (0.1). Short, so that the
+    /// mean has forgotten the motion (and the bump of being set down)
+    /// a few tenths of a second after the board comes to rest; 1.8.4 used
+    /// 1 s, and a board put down after being carried tilted read as moving
+    /// for about three seconds more.
     pub still_mean_tau_s: f64,
+    /// For re-levelling (see [`relevel_hold_s`](Self::relevel_hold_s)):
+    /// the specific force's magnitude within this of `|g|`, m/s² (0.3).
+    /// Independent of the attitude: a horizontal acceleration `a` changes
+    /// the magnitude by only about `a²/2g`, so this alone cannot tell a
+    /// steady push under ~2.4 m/s² from rest.
+    pub still_mag_mps2: f64,
+    /// When the gyro is quiet and the accelerometer steady and at `|g|` for
+    /// this long, but the attitude disagrees with the accelerometer by more
+    /// than [`still_tilt_mps2`](Self::still_tilt_mps2), the attitude is
+    /// what is wrong (lost while the board was carried, turned or knocked
+    /// past the gyro's range): it is set again from the accelerometer and
+    /// the robot counts as still. Seconds (0.3). Without this, 1.8.4 never
+    /// saw rest again after such a motion: its rest test needed the
+    /// attitude to be right, and the attitude was only put right slowly
+    /// (20 s) while the robot was not at rest, so the leaked gravity kept
+    /// the velocity at metres per second.
+    pub relevel_hold_s: f64,
+    /// Re-levelling is allowed only after the robot has turned at least
+    /// this much since it was last still, radians (0.35 ≈ 20°), or the
+    /// gyro or the accelerometer has reached
+    /// [`range_gyro_rad_s`](Self::range_gyro_rad_s) /
+    /// [`range_accel_mps2`](Self::range_accel_mps2): that is how an
+    /// attitude gets lost. A robot driving straight with a steady push is
+    /// left to the attitude test, as before (re-levelling there would read
+    /// the push as tilt and stop it).
+    pub relevel_after_turn_rad: f64,
+    /// A gyro reading at or past this is clipped or near it, rad/s (4.0:
+    /// the LSM6DS3's default range is ±245 °/s = 4.28 rad/s).
+    pub range_gyro_rad_s: f64,
+    /// The same for the accelerometer, m/s² (18.0: its default range is
+    /// ±2 g = 19.6 m/s²).
+    pub range_accel_mps2: f64,
     /// Specific force further than this from `g·up` is motion, m/s² (0.7):
     /// a steady acceleration. Loose enough for the attitude error left
     /// while the bias is being learnt (up to 0.035 rad, 0.35 m/s²). A
@@ -115,7 +165,12 @@ impl Default for GravityParams {
             still_gyro_boot_rad_s: 0.12,
             bias_learnt_after_s: 1.0,
             still_accel_mps2: 0.35,
-            still_mean_tau_s: 1.0,
+            still_mean_tau_s: 0.1,
+            still_mag_mps2: 0.3,
+            relevel_hold_s: 0.3,
+            relevel_after_turn_rad: 0.35,
+            range_gyro_rad_s: 4.0,
+            range_accel_mps2: 18.0,
             still_tilt_mps2: 0.7,
             still_hold_s: 0.25,
             bias_tau_s: 2.0,
@@ -149,6 +204,11 @@ pub struct Leveler {
     bias: [f64; 3],
     still_learnt_s: f64,
     quiet_s: f64,
+    level_quiet_s: f64,
+    relevels: u32,
+    /// Rotation since the robot was last still, radians; infinite once a
+    /// sensor reached its range.
+    turned: f64,
     still: bool,
 }
 
@@ -162,6 +222,9 @@ impl Default for Leveler {
             bias: [0.0; 3],
             still_learnt_s: 0.0,
             quiet_s: 0.0,
+            level_quiet_s: 0.0,
+            relevels: 0,
+            turned: 0.0,
             still: false,
         }
     }
@@ -183,22 +246,44 @@ impl Leveler {
             self.f_mean = f;
             self.started = true;
         }
+        // Compared with the mean *before* this sample, so that a slow
+        // stream (telemetryd's 10 Hz) still sees a change as motion.
+        let deviation = norm(sub(f, self.f_mean));
         let km = (dt / p.still_mean_tau_s.max(1e-3)).min(1.0);
         self.f_mean = add(self.f_mean, scale(sub(f, self.f_mean), km));
 
         let w = sub(gyro, self.bias);
+        let clipped =
+            gyro.iter().any(|v| v.abs() >= p.range_gyro_rad_s) || f.iter().any(|v| v.abs() >= p.range_accel_mps2);
+        self.turned = if clipped { f64::INFINITY } else { self.turned + norm(w) * dt };
         // Gravity is fixed in the world; the robot turns under it.
         self.up = normalize(add(self.up, scale(cross(self.up, w), dt))).unwrap_or(self.up);
 
         // Stillness: every sample quiet for `still_hold_s`.
         let bias_known = self.still_learnt_s >= p.bias_learnt_after_s;
         let gyro_limit = if bias_known { p.still_gyro_rad_s } else { p.still_gyro_boot_rad_s };
-        let quiet = self.started
-            && norm(w) < gyro_limit
-            && norm(sub(f, self.f_mean)) < p.still_accel_mps2
-            && norm(sub(f, scale(self.up, self.g_ref))) < p.still_tilt_mps2;
+        let steady = self.started && norm(w) < gyro_limit && deviation < p.still_accel_mps2;
+        let level_ok = norm(sub(f, scale(self.up, self.g_ref))) < p.still_tilt_mps2;
+        let quiet = steady && level_ok;
         self.quiet_s = if quiet { self.quiet_s + dt } else { 0.0 };
+        // Steady at |g| but the attitude disagrees: after `relevel_hold_s`,
+        // believe the accelerometer (see `GravityParams::relevel_hold_s`).
+        let at_g = (fmag - self.g_ref).abs() < p.still_mag_mps2;
+        let suspect = self.turned >= p.relevel_after_turn_rad;
+        self.level_quiet_s = if steady && at_g && !level_ok && suspect { self.level_quiet_s + dt } else { 0.0 };
+        if self.level_quiet_s >= p.relevel_hold_s {
+            if let Some(up) = normalize(self.f_mean) {
+                self.up = up;
+                self.relevels += 1;
+                self.level_quiet_s = 0.0;
+                self.quiet_s = p.still_hold_s;
+            }
+        }
+        let quiet = quiet || self.quiet_s >= p.still_hold_s;
         self.still = quiet && self.quiet_s >= p.still_hold_s;
+        if self.still {
+            self.turned = 0.0;
+        }
 
         if self.still {
             // The plain mean of everything seen still so far, until there is
@@ -266,6 +351,12 @@ impl Leveler {
     /// The gyro bias being taken out, rad/s.
     pub fn bias(&self) -> [f64; 3] {
         self.bias
+    }
+
+    /// How many times the attitude was set again from the accelerometer
+    /// because it had been lost ([`GravityParams::relevel_hold_s`]).
+    pub fn relevels(&self) -> u32 {
+        self.relevels
     }
 
     /// The `|g|` the accelerometer reads at rest, m/s².

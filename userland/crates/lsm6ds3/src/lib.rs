@@ -53,3 +53,13 @@ pub const DEV_ROOT: &str = "/dev";
 /// slowest (12.5 Hz), and a sysfs one-shot read waits on the order of a sample
 /// period, so the default makes both the stream and one-shot reads slow.
 pub const ODR_HZ: f64 = 416.0;
+
+/// The accelerometer range the Arc's services ask for, m/s²: ±8 g. The
+/// driver's default ±2 g clips when a robot is hit or a board set down.
+pub const ACCEL_RANGE_MPS2: f64 = 8.0 * 9.80665;
+
+/// The gyro range the Arc's services ask for, rad/s: ±1000 °/s. The
+/// driver's default ±245 °/s clips on an FRC robot's spin (up to ~720 °/s)
+/// and a hand's flick; 1000 °/s keeps 35 mdps per count, still finer than
+/// the gyro's noise at 416 Hz (~60 mdps rms).
+pub const GYRO_RANGE_RAD_S: f64 = 1000.0 * std::f64::consts::PI / 180.0;

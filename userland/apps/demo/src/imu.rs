@@ -204,10 +204,14 @@ fn find(paths: &Paths, said: &mut SayOnce, said_odr: &mut SayOnce) -> Option<Lsm
 
 fn set_odr(imu: &Lsm6ds3, said_odr: &mut SayOnce) {
     let r = imu.set_odr(lsm6ds3::ODR_HZ);
-    if r.ok() {
-        said_odr.say(format!("IMU rate: {}", r.describe()));
+    // Wider ranges than the driver's ±2 g / ±245 °/s, which a hand or a
+    // robot's spin goes past (lsm6ds3::Lsm6ds3::set_ranges).
+    let g = imu.set_ranges();
+    let line = format!("IMU rate: {}; range: {}", r.describe(), g.describe_ranges());
+    if r.ok() && g.ok() {
+        said_odr.say(line);
     } else {
-        said_odr.say(format!("IMU rate not all set: {} (not fatal)", r.describe()));
+        said_odr.say(format!("{line} (not all set; not fatal)"));
     }
 }
 

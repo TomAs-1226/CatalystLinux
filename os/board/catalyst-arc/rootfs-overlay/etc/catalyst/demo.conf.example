@@ -21,3 +21,27 @@ SERVER=127.0.0.1:5810
 # seconds after start, then every BENCH_EVERY seconds (0: only once).
 BENCH_AFTER=30
 BENCH_EVERY=600
+
+# --- What corrects the pose (both off by default) ---
+#
+# With the IMU alone the demo's pose is dead reckoning: it drifts once the
+# board moves and cannot return to where it started.
+#
+# The floor flow sensor on the FLOW header (SPI1, chip select 1): measures
+# the velocity, so the drift becomes slow, but the position is still
+# relative. Only if a sensor (PMW3901) is plugged in, and not while ghostd
+# reads it. The settings below are guesses until calibrated on the robot
+# (`ghostd calibrate` prints them): counts per metre (depends on the height
+# above the floor), robot x,y as signed sensor axes, the sensor's offset from
+# the turning centre in metres, and the gyro's sign for rotation compensation.
+#FLOW=/dev/spidev1.1
+#FLOW_CPM=4000
+#FLOW_AXES=x,y
+#FLOW_OFFSET=0,0
+#FLOW_SIGN=1
+
+# AprilTags from a Limelight on the robot's NetworkTables: the robot's NT
+# server (10.TE.AM.2) and the Limelight's botpose topic. The only thing that
+# places the robot on the field and makes the pose "ok".
+#TAGS=10.58.5.2
+#TAG_TOPIC=/limelight/botpose_wpiblue

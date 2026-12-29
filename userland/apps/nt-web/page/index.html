@@ -169,7 +169,7 @@ h2 { margin: 30px 4px 12px; }
     <section class="tile span-6 untrusted" id="t-pose">
       <div class="tile-head">
         <span class="label">fused pose</span>
-        <span class="chip warn" id="pose-trust">dead reckoning · not corrected</span>
+        <span class="chip warn" id="pose-trust">imu only · drifts</span>
       </div>
       <div class="trio">
         <div><div class="big val" id="pose-x">—</div><div class="unit">x · m</div></div>
@@ -177,7 +177,7 @@ h2 { margin: 30px 4px 12px; }
         <div><div class="big val" id="pose-t">—</div><div class="unit">θ · °</div></div>
       </div>
       <div class="note" id="pose-rad"></div>
-      <div class="note" id="pose-why">IMU only: no flow sensor or AprilTag corrects it. It holds still while the board does, and drifts once the board moves.</div>
+      <div class="note" id="pose-why">IMU only — the position drifts as soon as the board moves and cannot return to where it started without the flow sensor or AprilTags. It holds still while the board does.</div>
     </section>
 
     <section class="tile span-3" id="t-vel">
@@ -187,7 +187,8 @@ h2 { margin: 30px 4px 12px; }
       </div>
       <div class="mid val" id="vel-x">—</div><div class="unit">vx · m/s</div>
       <div class="mid val" id="vel-y">—</div><div class="unit">vy · m/s</div>
-      <div class="mid val" id="vel-w">—</div><div class="unit">ω · rad/s</div>
+      <div class="mid val" id="vel-w">—</div><div class="unit">ω · °/s</div>
+      <div class="note" id="vel-unaided" hidden>no flow, tag or stop has confirmed the velocity for 2.5 s: it is being damped towards 0</div>
     </section>
 
     <section class="tile span-3" id="t-health">
@@ -195,6 +196,14 @@ h2 { margin: 30px 4px 12px; }
       <span class="chip" id="health-ok">no data</span>
       <div class="mid val" id="health-pos" style="margin-top:14px">—</div><div class="unit">position σ · m</div>
       <div class="mid val" id="health-head">—</div><div class="unit">heading σ · °</div>
+    </section>
+
+    <section class="tile span-12" id="t-corr">
+      <span class="label">what corrects the pose</span>
+      <div class="note" id="corr-imu">imu · —</div>
+      <div class="note" id="corr-flow">flow · —</div>
+      <div class="note" id="corr-flow-v" hidden></div>
+      <div class="note" id="corr-tags">apriltags · —</div>
     </section>
   </div>
 
@@ -211,7 +220,14 @@ h2 { margin: 30px 4px 12px; }
 (function () {
   const PREFIX = '/Catalyst/Demo/';
   const AXES = ['AccelX', 'AccelY', 'AccelZ', 'GyroX', 'GyroY', 'GyroZ'];
-  const HISTORY = 120; // 12 s at catalyst-demo's 10 Hz
+  // catalyst-demo publishes each IMU axis at 100 Hz (the mean of ~4 samples
+  // at 416 Hz). The sparkline keeps 12 s of 0.1 s means; the number shows
+  // the mean of the last 0.25 s, and σ the spread of the 100 Hz values over
+  // the last 2 s, so sensor noise reads as a number instead of flicker.
+  const HISTORY = 120;
+  const SPARK_EVERY_MS = 100;
+  const TEXT_EVERY_MS = 250;
+  const SIGMA_N = 200;
   // catalyst-demo publishes bare doubles; the units are the benchmark crate's.
   const BENCH = {
     neon_fma_gflops: ['neon fma', 'GFLOPS'],
@@ -221,7 +237,7 @@ h2 { margin: 30px 4px 12px; }
     aes_kernel_sw: ['aes · kernel', 'MB/s'],
     aes_sw: ['aes · software', 'MB/s'],
     mem_bw: ['memory bandwidth', 'GB/s'],
-    fusion_latency: ['fusion step', 'ms'],
+    fusion_latency: ['fusion step', 'µs', 1000],
     multicore_speedup: ['3-core speedup', '×'],
   };
   const ORDER = Object.keys(BENCH);
@@ -249,6 +265,7 @@ h2 { margin: 30px 4px 12px; }
   }
 
   // --- the IMU tiles and their sparklines ---
+  // Gyro values arrive in rad/s and are shown in °/s; accel in m/s².
   const imu = {};
   for (const axis of AXES) {
     const gyro = axis.startsWith('Gyro');
@@ -256,12 +273,18 @@ h2 { margin: 30px 4px 12px; }
     tile.appendChild(el('span', 'label', (gyro ? 'gyro ' : 'accel ') + axis.slice(-1).toLowerCase()));
     const value = el('div', 'mid val', '—');
     tile.appendChild(value);
-    tile.appendChild(el('div', 'unit', gyro ? 'rad/s' : 'm/s²'));
+    tile.appendChild(el('div', 'unit', gyro ? '°/s' : 'm/s²'));
+    const sigma = el('div', 'note', '');
+    tile.appendChild(sigma);
     const canvas = el('canvas', 'spark');
     canvas.setAttribute('aria-hidden', 'true');
     tile.appendChild(canvas);
     $('imu').appendChild(tile);
-    imu[axis] = { tile, value, canvas, data: [], digits: gyro ? 3 : 2 };
+    imu[axis] = {
+      tile, value, sigma, canvas, data: [], recent: [],
+      k: gyro ? 180 / Math.PI : 1, digits: gyro ? 2 : 2, minSpan: gyro ? 1.0 : 0.2,
+      textSum: 0, textN: 0, textAt: 0, sparkSum: 0, sparkN: 0, sparkAt: 0,
+    };
   }
   const dirty = new Set();
   let frameQueued = false;
@@ -292,7 +315,7 @@ h2 { margin: 30px 4px 12px; }
     if (d.length < 2) return;
     let lo = Infinity, hi = -Infinity;
     for (const v of d) { if (v < lo) lo = v; if (v > hi) hi = v; }
-    const span = Math.max(hi - lo, s.digits === 3 ? 0.02 : 0.2);
+    const span = Math.max(hi - lo, s.minSpan);
     const mid = (hi + lo) / 2;
     lo = mid - span * 0.6; hi = mid + span * 0.6;
     const pad = 6 * dpr;
@@ -320,7 +343,7 @@ h2 { margin: 30px 4px 12px; }
     const value = el('div', 'mid val', '—');
     tile.appendChild(value);
     tile.appendChild(el('div', 'unit', meta[1] || name));
-    bench[name] = { tile, value };
+    bench[name] = { tile, value, k: meta[2] || 1 };
     // Keep the suite's own order, unknown names after it.
     const rank = (n) => { const i = ORDER.indexOf(n); return i < 0 ? ORDER.length : i; };
     const grid = $('bench');
@@ -346,21 +369,41 @@ h2 { margin: 30px 4px 12px; }
     if (key.startsWith('Bench/')) {
       const name = key.slice('Bench/'.length);
       const card = benchCard(name);
-      const digits = Math.abs(v) >= 100 ? 0 : Math.abs(v) >= 10 ? 1 : 2;
-      setText(card.value, fmt(v, digits));
+      const x = typeof v === 'number' ? v * card.k : NaN;
+      // Three significant figures: 0.0042 ms is not "0.00".
+      const digits = Math.abs(x) >= 100 ? 0 : Math.abs(x) >= 10 ? 1 : Math.abs(x) >= 1 ? 2 : 3;
+      setText(card.value, fmt(x, digits));
       mark(topic, [card.value]);
       const t = new Date();
       setText($('bench-head'), 'benchmarks · ' + t.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }));
       return;
     }
-    if (key.startsWith('IMU/')) {
+    if (key.startsWith('IMU/') && imu[key.slice('IMU/'.length)]) {
       const s = imu[key.slice('IMU/'.length)];
-      if (!s || typeof v !== 'number') return;
-      setText(s.value, fmt(v, s.digits));
-      s.data.push(v);
-      if (s.data.length > HISTORY) s.data.shift();
+      if (typeof v !== 'number') return;
+      const x = v * s.k;
+      const now = Date.now();
+      s.recent.push(x);
+      if (s.recent.length > SIGMA_N) s.recent.shift();
+      s.textSum += x; s.textN += 1;
+      if (now - s.textAt >= TEXT_EVERY_MS) {
+        setText(s.value, fmt(s.textSum / s.textN, s.digits));
+        let m = 0;
+        for (const r of s.recent) m += r;
+        m /= s.recent.length;
+        let q = 0;
+        for (const r of s.recent) q += (r - m) * (r - m);
+        setText(s.sigma, 'σ ' + fmt(Math.sqrt(q / s.recent.length), 3) + ' · 2 s');
+        s.textSum = 0; s.textN = 0; s.textAt = now;
+      }
+      s.sparkSum += x; s.sparkN += 1;
+      if (now - s.sparkAt >= SPARK_EVERY_MS) {
+        s.data.push(s.sparkSum / s.sparkN);
+        if (s.data.length > HISTORY) s.data.shift();
+        s.sparkSum = 0; s.sparkN = 0; s.sparkAt = now;
+        queueDraw(key.slice('IMU/'.length));
+      }
       mark(topic, [s.value]);
-      queueDraw(key.slice('IMU/'.length));
       return;
     }
     switch (key) {
@@ -377,42 +420,66 @@ h2 { margin: 30px 4px 12px; }
         if (!Array.isArray(v)) return;
         setText($('vel-x'), fmt(v[0], 2));
         setText($('vel-y'), fmt(v[1], 2));
-        setText($('vel-w'), fmt(v[2], 2));
+        setText($('vel-w'), fmt(typeof v[2] === 'number' ? v[2] * 180 / Math.PI : NaN, 1));
         mark(topic, [$('vel-x'), $('vel-y'), $('vel-w')]);
         break;
       }
       case 'Health': {
+        // [pos σ m, heading σ °, ok, still, mode, unaided] (catalyst-demo).
         if (!Array.isArray(v)) return;
-        setText($('health-pos'), fmt(v[0], 3));
-        setText($('health-head'), fmt(v[1], 1));
-        const ok = v[2] === 1 || v[2] === true;
+        const h = v;
+        setText($('health-pos'), fmt(h[0], 2));
+        setText($('health-head'), fmt(h[1], 1));
+        const ok = h[2] === 1 || h[2] === true;
         const chip = $('health-ok');
         setText(chip, ok ? 'ok' : 'not ok');
         chip.classList.toggle('on', ok);
-        // ok needs an absolute fix (an AprilTag); without one the pose is
-        // the IMU's dead reckoning, whatever its σ says.
+        // ok needs an absolute fix (an AprilTag); flow alone measures the
+        // velocity but not where the robot is.
+        const mode = ok ? 2 : (h.length > 4 ? h[4] : 0);
         const trust = $('pose-trust');
-        setText(trust, ok ? 'corrected' : 'dead reckoning · not corrected');
-        trust.classList.toggle('warn', !ok);
-        trust.classList.toggle('on', ok);
-        $('t-pose').classList.toggle('untrusted', !ok);
-        $('pose-why').hidden = ok;
-        // Health[3], from 1.8.4: the zero-velocity update holds the pose.
+        setText(trust, mode === 2 ? 'corrected · apriltags' : mode === 1 ? 'flow-aided · relative' : 'imu only · drifts');
+        trust.classList.toggle('warn', mode === 0);
+        trust.classList.toggle('on', mode === 2);
+        $('t-pose').classList.toggle('untrusted', mode !== 2);
+        const why = $('pose-why');
+        why.hidden = mode === 2;
+        setText(why, mode === 1
+          ? 'Flow measures the velocity, so the drift is slow, but the position is still relative: without AprilTags it cannot be placed on the field.'
+          : 'IMU only — the position drifts as soon as the board moves and cannot return to where it started without the flow sensor or AprilTags. It holds still while the board does.');
         const still = $('vel-still');
-        if (v.length > 3) {
-          const s = v[3] === 1 || v[3] === true;
-          setText(still, s ? 'still · zupt' : 'moving');
-          still.classList.toggle('on', s);
-        }
+        const st = h[3] === 1 || h[3] === true;
+        setText(still, st ? 'still · zupt' : 'moving');
+        still.classList.toggle('on', st);
+        $('vel-unaided').hidden = !(h.length > 5 && (h[5] === 1 || h[5] === true));
         mark(topic, [$('health-pos'), $('health-head')]);
         break;
       }
+      case 'Flow': {
+        if (!Array.isArray(v)) return;
+        const fv = $('corr-flow-v');
+        fv.hidden = false;
+        setText(fv, 'flow velocity ' + fmt(v[0], 2) + ', ' + fmt(v[1], 2) + ' m/s (robot frame) · surface quality ' + fmt(v[2], 0));
+        mark(topic, [fv]);
+        break;
+      }
+      case 'Corrections/Flow': setText($('corr-flow'), 'flow · ' + String(v)); mark(topic, [$('corr-flow')]); break;
+      case 'Corrections/Tags': setText($('corr-tags'), 'apriltags · ' + String(v)); mark(topic, [$('corr-tags')]); break;
+      case 'IMU/Rate': imuRate = v; showImu(); break;
+      case 'IMU/Source': imuSource = String(v); showImu(); break;
       case 'Summary': {
         setText($('summary'), typeof v === 'string' ? v : '—');
         mark(topic, [$('summary')]);
         break;
       }
     }
+  }
+  let imuRate = NaN, imuSource = '';
+  function showImu() {
+    const why = imuSource === 'one-shot'
+      ? ' (another program holds the FIFO: slow, and the gyro is read before it settles)'
+      : imuSource === 'none' ? ' (no samples)' : '';
+    setText($('corr-imu'), 'imu · ' + (imuSource || '—') + ' · ' + fmt(imuRate, 0) + ' samples/s' + why);
   }
   function onGone(topic) {
     for (const e of byTopic[topic] || []) e.classList.add('stale');

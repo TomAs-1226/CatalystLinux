@@ -22,12 +22,21 @@
 //! real-time core. A lost server is retried every 5 s.
 //!
 //! Topics published:
-//!   /Catalyst/Demo/Bench/<name>        one double per benchmark result
-//!   /Catalyst/Demo/Pose                struct:Pose2d (fused pose: IMU dead reckoning)
-//!   /Catalyst/Demo/Velocity            double[3] vx, vy, omega
-//!   /Catalyst/Demo/Health              double[4] pos_sigma, heading_sigma, ok, still
+//!   /Catalyst/Demo/Bench/<name>        one double per benchmark result (units:
+//!                                      the benchmark crate's; fusion_latency in ms)
+//!   /Catalyst/Demo/Pose                struct:Pose2d (fused pose; m, rad)
+//!   /Catalyst/Demo/Velocity            double[3] vx, vy (field, m/s), omega (rad/s)
+//!   /Catalyst/Demo/Health              double[6] pos_sigma (m), heading_sigma (°),
+//!                                      ok, still, mode (0 IMU only, 1 flow,
+//!                                      2 corrected by tags), unaided
+//!   /Catalyst/Demo/Corrections/Flow    string: what the flow sensor is doing
+//!   /Catalyst/Demo/Corrections/Tags    string: what the AprilTag source is doing
+//!   /Catalyst/Demo/Flow                double[3] vx, vy (robot frame, m/s), squal
 //!   /Catalyst/Demo/IMU/<axis>          accel (m/s²) / gyro (rad/s), 100 Hz: the
 //!                                      mean of the samples since the last one
+//!                                      (gravity and the gyro's bias included)
+//!   /Catalyst/Demo/IMU/Rate            double: IMU samples fused per second
+//!   /Catalyst/Demo/IMU/Source          string: fifo, one-shot or none
 //!   /Catalyst/Demo/Summary             string (one-line board summary)
 //!
 //! The IMU (an LSM6DS3TR-C) is set to 416 Hz and read from its hardware FIFO
@@ -37,13 +46,16 @@
 //! the mean of its samples is also written to `/run/catalyst/imu-latest` at
 //! 10 Hz (`lsm6ds3::latest`), because nobody else can read the IMU then.
 //!
-//! The pose is the IMU alone: `sensor-merge` takes gravity out of the
-//! accelerometer, pins the velocity to zero while the board stands still and
-//! learns the gyro's bias then, so a board on a desk stays put. It is still
-//! dead reckoning: with no flow sensor and no AprilTag, nothing corrects it,
-//! it drifts as soon as the board moves, and `ok` (Health[2]) stays 0. `still`
-//! (Health[3]) is 1 while the zero-velocity update holds the pose.
+//! The pose: `sensor-merge` takes gravity out of the accelerometer, pins the
+//! velocity to zero while the board stands still (learning the gyro's bias
+//! then), and damps a velocity nothing has confirmed for 2.5 s. With the IMU
+//! alone that is dead reckoning: it drifts once the board moves, cannot come
+//! back to where it started, and `ok` (Health[2]) stays 0. The flow sensor
+//! (`--flow`) measures the velocity, so the drift slows to the flow's own
+//! error, but it is still relative and `ok` stays 0. Only AprilTags
+//! (`--tags`) place the robot on the field and make it `ok`. See `aiding.rs`.
 
+mod aiding;
 mod imu;
 
 use std::path::{Path, PathBuf};
@@ -66,11 +78,21 @@ const RECONNECT_EVERY: Duration = Duration::from_secs(5);
 
 const USAGE: &str = "\
 usage: catalyst-demo [server[:port]] [--bench-after S] [--bench-every S] [--ghost-pidfile PATH]
+                     [--flow DEV [--flow-cpm N] [--flow-axes x,y] [--flow-offset X,Y] [--flow-sign 1|-1]]
+                     [--tags HOST[:PORT] [--tag-topic T]]
   server           NT4 server (127.0.0.1:5810, the board's catalyst-nt-web)
   --bench-after S  first benchmark run S seconds after start (30)
   --bench-every S  then again every S seconds; 0 runs it once (600)
   --ghost-pidfile  while this names a live process, skip the 3-core
-                   benchmark (/run/catalyst-ghostd.pid)
+                   benchmark and leave the flow sensor alone (/run/catalyst-ghostd.pid)
+  --flow DEV       read the floor flow sensor (PMW3901) on DEV (/dev/spidev1.1);
+                   off by default. Its settings need calibrating on the robot:
+  --flow-cpm N     counts per metre of travel (4000)
+  --flow-axes A    robot x,y as signed sensor axes (x,y)
+  --flow-offset    the sensor's offset from the turning centre, metres (0,0)
+  --flow-sign S    the gyro's sign for rotation compensation (1)
+  --tags HOST      the robot's NT server, for a Limelight's AprilTag pose; off by default
+  --tag-topic T    the botpose topic (/limelight/botpose_wpiblue)
 ";
 
 #[derive(Debug, Clone, PartialEq)]
@@ -81,6 +103,11 @@ struct Args {
     /// `None`: run the suite once.
     bench_every: Option<Duration>,
     ghost_pidfile: PathBuf,
+    /// The flow sensor, when it is to be read (`--flow`).
+    flow: Option<aiding::FlowConfig>,
+    /// The robot's NT server to read AprilTag poses from (`--tags`).
+    tags: Option<(String, u16)>,
+    tag_topic: String,
     help: bool,
 }
 
@@ -111,7 +138,16 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         bench_after: Duration::from_secs(30),
         bench_every: Some(Duration::from_secs(600)),
         ghost_pidfile: PathBuf::from("/run/catalyst-ghostd.pid"),
+        flow: None,
+        tags: None,
+        tag_topic: aiding::DEFAULT_TAG_TOPIC.to_string(),
         help: false,
+    };
+    // Flow settings may come before --flow names the device.
+    let mut flow = aiding::FlowConfig::new("");
+    let num = |flag: &str, v: Option<&String>| -> Result<f32, String> {
+        let v = v.ok_or_else(|| format!("{flag} needs a number"))?;
+        v.parse::<f32>().ok().filter(|x| x.is_finite()).ok_or_else(|| format!("{flag} {v:?}: not a number"))
     };
     let mut it = args.iter();
     let secs = |flag: &str, v: Option<&String>| -> Result<u64, String> {
@@ -130,6 +166,32 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
                 }
             }
             "--ghost-pidfile" => a.ghost_pidfile = it.next().ok_or("--ghost-pidfile needs a path")?.into(),
+            "--flow" => {
+                let p = it.next().ok_or("--flow needs a spidev path (/dev/spidev1.1)")?;
+                if p != "off" {
+                    flow.path = p.clone();
+                }
+            }
+            "--flow-cpm" => {
+                flow.cpm = num(arg, it.next())?;
+                if flow.cpm <= 0.0 {
+                    return Err("--flow-cpm must be positive".into());
+                }
+            }
+            "--flow-axes" => flow.axes = aiding::parse_axes(it.next().ok_or("--flow-axes needs `x,y`-style axes")?)?,
+            "--flow-offset" => {
+                let v = it.next().ok_or("--flow-offset needs x,y in metres")?;
+                let (x, y) = v.split_once(',').ok_or_else(|| format!("--flow-offset {v:?}: want x,y"))?;
+                flow.offset = (num(arg, Some(&x.to_string()))?, num(arg, Some(&y.to_string()))?);
+            }
+            "--flow-sign" => flow.omega_sign = if num(arg, it.next())? < 0.0 { -1.0 } else { 1.0 },
+            "--tags" => {
+                let v = it.next().ok_or("--tags needs the robot's NT server (host or host:port)")?;
+                if v != "off" {
+                    a.tags = Some(parse_server(v)?);
+                }
+            }
+            "--tag-topic" => a.tag_topic = it.next().ok_or("--tag-topic needs a topic")?.clone(),
             s if s.starts_with('-') => return Err(format!("unknown option {s}")),
             s if !server_seen => {
                 (a.host, a.port) = parse_server(s)?;
@@ -137,6 +199,9 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
             }
             s => return Err(format!("unexpected argument {s:?}")),
         }
+    }
+    if !flow.path.is_empty() {
+        a.flow = Some(flow);
     }
     Ok(a)
 }
@@ -167,6 +232,18 @@ impl BenchSchedule {
             }
             _ => false,
         }
+    }
+}
+
+/// Health[4]: 2 corrected by AprilTags (`ok`), 1 flow measures the velocity
+/// (relative: the position still drifts, slowly), 0 the IMU alone.
+fn correction_mode(ok: bool, flow_fresh: bool) -> u8 {
+    if ok {
+        2
+    } else if flow_fresh {
+        1
+    } else {
+        0
     }
 }
 
@@ -235,6 +312,37 @@ fn main() {
     if let Err(e) = thread::Builder::new().name("demo-imu".into()).spawn(move || imu::run(paths, imu_tx)) {
         eprintln!("catalyst-demo: cannot start the IMU reader ({e}): publishing benchmarks only");
     }
+    // The flow sensor, when configured: its own thread; frames are summed
+    // per tick and fused once, after the tick's IMU samples.
+    let (flow_tx, flow_rx) = sync_channel(512);
+    let mut flow_status = match &args.flow {
+        Some(_) => "starting".to_string(),
+        None => "off (FLOW= in /data/catalyst/demo.conf)".to_string(),
+    };
+    if let Some(cfg) = args.flow.clone() {
+        let pidfile = args.ghost_pidfile.clone();
+        let spawned = thread::Builder::new()
+            .name("demo-flow".into())
+            .spawn(move || aiding::run_flow(cfg, flow_tx, move || service_running(&pidfile, Path::new("/proc"))));
+        if let Err(e) = spawned {
+            flow_status = format!("cannot start ({e})");
+        }
+    }
+    let mut flow_seen: Option<Instant> = None;
+    let mut flow_vel = [0.0f64; 3];
+    // AprilTag poses from a Limelight on the robot's NetworkTables.
+    let tags = args.tags.as_ref().map(|(h, p)| {
+        let addr = if h.contains(':') { format!("[{h}]:{p}") } else { format!("{h}:{p}") };
+        println!("catalyst-demo: AprilTags from {} on {addr}", args.tag_topic);
+        nt4::Client::connect_with(&addr, "catalyst-demo-tags", &[&args.tag_topic], &[&args.tag_topic])
+    });
+    let mut last_botpose: Option<Vec<f64>> = None;
+    // The IMU's sample rate as it arrives, and how it is read.
+    let mut imu_count = 0u32;
+    let mut imu_rate = 0.0f64;
+    let mut imu_streamed = false;
+    let mut last_rate = Instant::now();
+    let mut last_loop = Instant::now();
     let mut next_tick = Instant::now();
 
     let mut nt: Option<Publisher> = None;
@@ -304,12 +412,71 @@ fn main() {
         }
 
         // --- IMU: fuse every sample; publish the mean at 100 Hz ---
+        let tick_s = now.duration_since(last_loop).as_secs_f64();
+        last_loop = now;
+        let mut imu_this_tick = 0u32;
         for t in imu_rx.try_iter() {
             fuser.update(t.dt, Obs::Imu(t.sample));
             fused_any = true;
+            imu_this_tick += 1;
+            imu_streamed = t.streamed;
             mean.add(&t.sample);
             if t.streamed {
                 shared.add(&t.sample);
+            }
+        }
+        imu_count += imu_this_tick;
+        if now.duration_since(last_rate) >= Duration::from_secs(1) {
+            imu_rate = f64::from(imu_count) / now.duration_since(last_rate).as_secs_f64();
+            imu_count = 0;
+            last_rate = now;
+        }
+        // Without IMU samples the filter's clock did not move: move it here.
+        let clock = if imu_this_tick == 0 { tick_s } else { 0.0 };
+
+        // --- flow: this tick's frames, summed, as one observation ---
+        let (mut sum, mut sum_dt, mut squal, mut frames) = ((0.0f32, 0.0f32), 0.0f64, 0u8, 0u32);
+        let (_, _, omega) = fuser.velocity();
+        for e in flow_rx.try_iter() {
+            match e {
+                aiding::FlowEvent::Status(st) => flow_status = st,
+                aiding::FlowEvent::Frame(fr) => {
+                    squal = fr.squal;
+                    if let Some((dx, dy)) = args.flow.as_ref().and_then(|c| aiding::flow_to_robot(c, &fr, omega)) {
+                        sum = (sum.0 + dx, sum.1 + dy);
+                        sum_dt += fr.dt;
+                        frames += 1;
+                    }
+                }
+            }
+        }
+        if frames > 0 {
+            // The first observation after a gap only restarts the flow clock.
+            if flow_seen.is_none_or(|t| now.duration_since(t) > Duration::from_millis(250)) {
+                fuser.update(clock, Obs::Flow { dx: 0.0, dy: 0.0 });
+            } else {
+                fuser.update(clock, Obs::Flow { dx: sum.0, dy: sum.1 });
+            }
+            fused_any = true;
+            flow_seen = Some(now);
+            flow_vel = [f64::from(sum.0) / sum_dt.max(1e-3), f64::from(sum.1) / sum_dt.max(1e-3), f64::from(squal)];
+        } else if clock > 0.0 && fused_any {
+            // No IMU and no flow this tick: only let time pass (a yaw that
+            // is not a number is ignored after the prediction), so the
+            // velocity keeps propagating and the unaided policy applies.
+            fuser.update(clock, Obs::Yaw { theta_deg: f32::NAN });
+        }
+
+        // --- AprilTags: each new botpose with a tag in it ---
+        if let Some(c) = &tags {
+            if let Some(v) = c.get(&args.tag_topic).and_then(|v| v.as_f64s().map(<[f64]>::to_vec)) {
+                if last_botpose.as_ref() != Some(&v) {
+                    if let Some(pose) = aiding::botpose(&v) {
+                        fuser.update(0.0, Obs::AprilTag { pose, tag_id: 0 });
+                        fused_any = true;
+                    }
+                    last_botpose = Some(v);
+                }
             }
         }
         if now.duration_since(last_share) >= SHARE_EVERY {
@@ -340,7 +507,29 @@ fn main() {
                         fused.heading_sigma_deg(),
                         if fused.ok { 1.0 } else { 0.0 },
                         if fuser.diagnostics().zupt { 1.0 } else { 0.0 },
+                        f64::from(correction_mode(fused.ok, flow_seen.is_some_and(|t| now.duration_since(t) < Duration::from_millis(500)))),
+                        if fuser.diagnostics().unaided { 1.0 } else { 0.0 },
                     ]),
+                );
+                let d = fuser.diagnostics();
+                let tag_text = match &tags {
+                    None => "off (TAGS= in /data/catalyst/demo.conf)".to_string(),
+                    Some(c) if !c.connected() => format!("{} {}", c.address(), c.status()),
+                    Some(_) if d.tags_accepted == 0 => format!("connected · no tag seen on {}", args.tag_topic),
+                    Some(_) => format!(
+                        "{} accepted, {} rejected · last {:.1} s ago",
+                        d.tags_accepted, d.tags_rejected, d.since_tag_s
+                    ),
+                };
+                let _ = p.set("Demo/Corrections/Flow", Value::String(flow_status.clone()));
+                let _ = p.set("Demo/Corrections/Tags", Value::String(tag_text));
+                if flow_seen.is_some() {
+                    let _ = p.set("Demo/Flow", Value::DoubleArray(flow_vel.to_vec()));
+                }
+                let _ = p.set("Demo/IMU/Rate", Value::Double(imu_rate));
+                let _ = p.set(
+                    "Demo/IMU/Source",
+                    Value::String(if imu_rate < 1.0 { "none".into() } else if imu_streamed { "fifo".into() } else { "one-shot".into() }),
                 );
             }
         }
@@ -419,6 +608,65 @@ mod tests {
         assert!(args(&["--frobnicate"]).is_err());
         assert!(args(&["a", "b"]).is_err());
         assert!(args(&["--help"]).unwrap().help);
+    }
+
+    #[test]
+    fn flow_and_tags_are_off_unless_asked_for() {
+        let a = args(&[]).unwrap();
+        assert!(a.flow.is_none() && a.tags.is_none());
+        assert_eq!(a.tag_topic, "/limelight/botpose_wpiblue");
+        let a = args(&[
+            "--flow-cpm", "5200", "--flow", "/dev/spidev1.1", "--flow-axes", "-y,x", "--flow-offset", "0.1,-0.05",
+            "--flow-sign", "-1", "--tags", "10.58.5.2", "--tag-topic", "/limelight-front/botpose_wpiblue",
+        ])
+        .unwrap();
+        let f = a.flow.unwrap();
+        assert_eq!(
+            (f.path.as_str(), f.cpm, f.axes, f.offset, f.omega_sign),
+            ("/dev/spidev1.1", 5200.0, [(1, -1.0), (0, 1.0)], (0.1, -0.05), -1.0)
+        );
+        assert_eq!(a.tags, Some(("10.58.5.2".to_string(), 5810)));
+        assert_eq!(a.tag_topic, "/limelight-front/botpose_wpiblue");
+        // "off" is the init script's way of saying not configured.
+        let a = args(&["--flow", "off", "--tags", "off"]).unwrap();
+        assert!(a.flow.is_none() && a.tags.is_none());
+        assert!(args(&["--flow-cpm", "0", "--flow", "/dev/x"]).is_err());
+        assert!(args(&["--flow-offset", "1"]).is_err());
+        assert!(args(&["--flow-axes", "x,x"]).is_err());
+        assert!(args(&["--tags"]).is_err());
+    }
+
+    #[test]
+    fn the_mode_says_what_corrects_the_pose() {
+        assert_eq!(correction_mode(false, false), 0);
+        assert_eq!(correction_mode(false, true), 1);
+        assert_eq!(correction_mode(true, false), 2);
+        assert_eq!(correction_mode(true, true), 2);
+    }
+
+    /// The page (catalyst-nt-web's index.html) reads these topics by name
+    /// and these Health indices: if either side changes, this fails.
+    #[test]
+    fn the_page_reads_what_the_demo_publishes() {
+        let page = include_str!("../../nt-web/page/index.html");
+        let main = include_str!("main.rs");
+        for key in [
+            "Pose", "Velocity", "Health", "Summary", "Flow", "Corrections/Flow", "Corrections/Tags", "IMU/Rate",
+            "IMU/Source",
+        ] {
+            assert!(page.contains(&format!("case '{key}'")), "the page has no case for {key}");
+            assert!(main.contains(&format!("\"Demo/{key}\"")), "the demo does not publish {key}");
+        }
+        for axis in ["AccelX", "AccelY", "AccelZ", "GyroX", "GyroY", "GyroZ"] {
+            assert!(page.contains(&format!("'{axis}'")) && main.contains(&format!("\"{axis}\"")), "{axis}");
+        }
+        assert!(page.contains("'Bench/'") && main.contains("\"Demo/Bench/{}\""));
+        // Health: [pos σ m, heading σ °, ok, still, mode, unaided].
+        for i in 0..6 {
+            assert!(page.contains(&format!("h[{i}]")), "the page does not read Health[{i}]");
+        }
+        // Units the page labels: rad/s from the demo, shown as °/s.
+        assert!(page.contains("180 / Math.PI"));
     }
 
     #[test]

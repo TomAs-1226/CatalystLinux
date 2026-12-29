@@ -73,7 +73,7 @@ mkdir -p "$R/etc/catalyst" "$R/proc" "$R/sys/class/thermal/thermal_zone0" \
 	"$R/sys/bus/iio/devices/iio:device0" "$R/sys/bus/iio/devices/iio:device1" \
 	"$R/sys/bus/iio/devices/iio:device2" "$R/dev" "$R/run/catalyst" \
 	"$R/sys/devices/system/cpu/cpu0/cpufreq" "$R/sys/class/thermal/cooling_device0" "$R/data/catalyst"
-printf 'version=1.8.4-arc\nbuild=1\n' >"$R/etc/catalyst/version"
+printf 'version=1.8.5-arc\nbuild=1\n' >"$R/etc/catalyst/version"
 echo "1234.56 2000.00" >"$R/proc/uptime"
 echo "0.15 0.10 0.05 1/80 321" >"$R/proc/loadavg"
 echo 48250 >"$R/sys/class/thermal/thermal_zone0/temp"
@@ -105,7 +105,7 @@ printf 'SERIAL=ab12\nQUALIFIED_KHZ=1416000\nMAX=auto\n' >"$R/data/catalyst/cpu.c
 printf 'phase=fixed\nmode=classic\nbitrate=1000000\nlisten_only=no\nsince=5\n' >"$R/run/catalyst/can"
 
 cat >"$T/want" <<'EOF'
-version: 1.8.4-arc
+version: 1.8.5-arc
 uptime: 1234s
 load: 0.15 0.10 0.05
 temp: 48.2 C
@@ -602,7 +602,13 @@ if [ "$(demo "$T/d-on.conf")" = "run: /usr/bin/catalyst-demo 10.58.5.2 --bench-a
 else
 	bad "catalyst-demo settings"; demo "$T/d-on.conf"
 fi
-for v in 'SERVER="127.0.0.1;reboot"' "BENCH_EVERY='\$(id)'" 'SERVER="a b"'; do
+printf 'FLOW=/dev/spidev1.1\nFLOW_AXES=-y,x\nFLOW_OFFSET=0.1,-0.05\nTAGS=10.58.5.2\n' >"$T/d-aid.conf"
+if [ "$(demo "$T/d-aid.conf")" = "run: /usr/bin/catalyst-demo 127.0.0.1:5810 --bench-after 30 --bench-every 600 --flow /dev/spidev1.1 --flow-axes -y,x --flow-offset 0.1,-0.05 --tags 10.58.5.2 nice=10" ]; then
+	ok "catalyst-demo: flow and AprilTags from its config"
+else
+	bad "catalyst-demo: flow and AprilTags"; demo "$T/d-aid.conf"
+fi
+for v in 'SERVER="127.0.0.1;reboot"' "BENCH_EVERY='\$(id)'" 'SERVER="a b"' 'TAGS="x;reboot"'; do
 	printf '%s\n' "$v" >"$T/d-bad.conf"
 	if out=$(demo "$T/d-bad.conf"); then bad "catalyst-demo should refuse $v"; else
 		echo "$out" | grep -q '^error: .*characters it may not' && ok "catalyst-demo refuses $v" || bad "catalyst-demo refuses $v ($out)"

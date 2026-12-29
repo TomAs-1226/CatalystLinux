@@ -71,6 +71,26 @@ impl IioDevice {
         self.read_number("sampling_frequency")
     }
 
+    /// Set `{prefix}_scale` so the full range (scale × 32768, the 16-bit
+    /// output) is at least `range`, from `{prefix}_scale_available`: the
+    /// finest scale that reaches it, or the coarsest there is. Returns the
+    /// full range the device then reports.
+    pub fn set_range_at_least(&self, prefix: &str, range: f64) -> Result<f64> {
+        let avail = parse_available(&self.read_text(&format!("{prefix}_scale_available"))?);
+        let full = |scale: f64| scale * 32768.0;
+        let pick = avail
+            .iter()
+            .filter(|(v, _)| full(*v) >= range * 0.98)
+            .min_by(|a, b| a.0.total_cmp(&b.0))
+            .or_else(|| avail.iter().max_by(|a, b| a.0.total_cmp(&b.0)))
+            .ok_or_else(|| Error::Invalid(format!("{}: no {prefix}_scale_available", self.dir.display())))?;
+        let attr = format!("{prefix}_scale");
+        if self.read_number(&attr).ok() != Some(pick.0) {
+            self.write(&attr, &pick.1)?;
+        }
+        Ok(full(self.read_number(&attr)?))
+    }
+
     /// An attribute's text, trimmed.
     pub fn read_text(&self, attr: &str) -> Result<String> {
         let p = self.dir.join(attr);
@@ -200,6 +220,27 @@ pub(crate) mod fake {
 mod tests {
     use super::fake::FakeRoot;
     use super::*;
+
+    #[test]
+    fn ranges_take_the_finest_scale_that_reaches_them() {
+        let f = FakeRoot::new();
+        f.lsm6ds3_at_rest("iio:device1", "iio:device2");
+        f.files(&[
+            ("sys/bus/iio/devices/iio:device1/in_accel_scale_available", "0.000598 0.001196 0.002392 0.004785\n"),
+            ("sys/bus/iio/devices/iio:device2/in_anglvel_scale_available", "0.000152716 0.000305432 0.000610865 0.001221730\n"),
+        ]);
+        let imu = crate::Lsm6ds3::find(&f.path("sys")).unwrap();
+        let r = imu.set_ranges();
+        assert!(r.ok(), "{r:?}");
+        assert_eq!(f.read("sys/bus/iio/devices/iio:device1/in_accel_scale"), "0.002392");
+        assert_eq!(f.read("sys/bus/iio/devices/iio:device2/in_anglvel_scale"), "0.000610865");
+        assert!((r.gyro.unwrap() - 20.017).abs() < 0.01);
+        // Nothing reaches a wider range than the chip has: the coarsest.
+        let dev = &imu.gyro;
+        assert!((dev.set_range_at_least("in_anglvel", 100.0).unwrap() - 40.03).abs() < 0.01);
+        // No list: an error, the scale left alone.
+        assert!(imu.accel.set_range_at_least("in_temp", 1.0).is_err());
+    }
 
     #[test]
     fn devices_are_listed_by_number_and_named() {

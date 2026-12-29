@@ -550,6 +550,55 @@ mod tests {
         assert!(take_records(&mut p, 16).is_empty());
     }
 
+    /// The kernel hands out whole records (st_lsm6dsx sorts the chip's FIFO
+    /// pattern, gyro then accel, into the two devices' buffers), but a
+    /// read() may end mid-record. Records split anywhere must come back in
+    /// step: every gyro value exactly what was written, in order.
+    #[test]
+    fn gyro_records_read_in_odd_pieces_stay_aligned() {
+        let ty = |t: &str| ScanType::parse(t).unwrap();
+        let layout = ScanLayout::new(vec![
+            ("in_anglvel_x".into(), 0, ty("le:s16/16>>0")),
+            ("in_anglvel_y".into(), 1, ty("le:s16/16>>0")),
+            ("in_anglvel_z".into(), 2, ty("le:s16/16>>0")),
+            ("in_timestamp".into(), 3, ty("le:s64/64>>0")),
+        ]);
+        assert_eq!(layout.record_bytes, 16, "6 bytes of axes, padded to 8, then the timestamp");
+        let scale = 0.000610865; // ±1000 °/s
+        let dec = VectorDecoder::new(layout, "in_anglvel", [(scale, 0.0); 3]).unwrap();
+        let mut stream = Vec::new();
+        let mut want = Vec::new();
+        for k in 0..100i64 {
+            let v = [(k * 37 % 2000 - 1000) as i16, -(k as i16) * 11, i16::MAX - k as i16];
+            for x in v {
+                stream.extend_from_slice(&x.to_le_bytes());
+            }
+            stream.extend_from_slice(&[0, 0]);
+            stream.extend_from_slice(&(1_000_000 + k * 2_403_846).to_le_bytes());
+            want.push((1_000_000 + k * 2_403_846, v));
+        }
+        let mut pending = Vec::new();
+        let mut got = Vec::new();
+        let mut at = 0;
+        for piece in [7, 13, 1, 30, 16, 5, 64, 3].iter().cycle() {
+            if at >= stream.len() {
+                break;
+            }
+            let end = (at + piece).min(stream.len());
+            pending.extend_from_slice(&stream[at..end]);
+            at = end;
+            got.extend(take_records(&mut pending, dec.record_bytes()).iter().filter_map(|r| dec.decode(r)));
+        }
+        assert!(pending.is_empty());
+        assert_eq!(got.len(), want.len());
+        for ((t, v), (wt, wv)) in got.iter().zip(&want) {
+            assert_eq!(*t, Some(*wt));
+            for i in 0..3 {
+                assert!((f64::from(v[i]) - f64::from(wv[i]) * scale).abs() < 1e-6, "{v:?} {wv:?}");
+            }
+        }
+    }
+
     #[test]
     fn pairing_uses_the_newest_accel_not_after_each_gyro() {
         let mut p = Pairer::default();

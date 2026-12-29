@@ -47,13 +47,22 @@ plain() {
 # Sets command_args from the config. 0: run it; 1: off; 2: set up wrong.
 demo_args() {
 	ENABLED=yes SERVER=127.0.0.1:5810 BENCH_AFTER=30 BENCH_EVERY=600
+	FLOW= FLOW_CPM= FLOW_AXES= FLOW_OFFSET= FLOW_SIGN= TAGS= TAG_TOPIC=
 	# shellcheck disable=SC1090
 	[ -r "$CONF" ] && . "$CONF"
 	[ "$ENABLED" = yes ] || return 1
-	for v in SERVER BENCH_AFTER BENCH_EVERY; do
+	for v in SERVER BENCH_AFTER BENCH_EVERY FLOW FLOW_CPM FLOW_AXES FLOW_OFFSET FLOW_SIGN TAGS TAG_TOPIC; do
 		eval "plain $v \"\$$v\"" || return 2
 	done
 	command_args="${SERVER:-127.0.0.1:5810} --bench-after ${BENCH_AFTER:-30} --bench-every ${BENCH_EVERY:-600}"
+	# The corrections for the pose, each off unless set (see the example).
+	[ -n "$FLOW" ] && command_args="$command_args --flow $FLOW"
+	[ -n "$FLOW_CPM" ] && command_args="$command_args --flow-cpm $FLOW_CPM"
+	[ -n "$FLOW_AXES" ] && command_args="$command_args --flow-axes $FLOW_AXES"
+	[ -n "$FLOW_OFFSET" ] && command_args="$command_args --flow-offset $FLOW_OFFSET"
+	[ -n "$FLOW_SIGN" ] && command_args="$command_args --flow-sign $FLOW_SIGN"
+	[ -n "$TAGS" ] && command_args="$command_args --tags $TAGS"
+	[ -n "$TAG_TOPIC" ] && command_args="$command_args --tag-topic $TAG_TOPIC"
 	return 0
 }
 

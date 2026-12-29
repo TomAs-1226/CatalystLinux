@@ -20,3 +20,8 @@ sensor-merge = { workspace = true }
 imu-fusion = { workspace = true }
 # The IMU: found by name, set to 416 Hz, read from its FIFO (or one-shot).
 lsm6ds3 = { workspace = true }
+# Corrections for the pose: the floor flow sensor (PMW3901 on /dev/spidev1.1,
+# off unless --flow) and a Limelight's AprilTag pose from the robot's
+# NetworkTables (off unless --tags).
+flow-sensor = { workspace = true }
+nt4 = { workspace = true }
