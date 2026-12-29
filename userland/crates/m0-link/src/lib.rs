@@ -35,16 +35,29 @@
 //! - temp:  `°C × 100`       (`i16`), 1 LSB = 0.01 °C
 //! - time:  `µs` since M0 boot (`u32`); the A7 does clock sync, see below
 //!
-//! There is no M0 firmware yet and no `/dev/rpmsg*` backend in this crate:
-//! it does no I/O. A backend implements [`M0Channel`]; until the firmware
-//! answers, the A7 side must treat the M0 as absent (telemetryd reports
-//! `m0_present: false` when no `/dev/rpmsg*` exists). Nothing here loads
-//! firmware or touches the `rockchip,amp` driver.
+//! The firmware is `firmware/m0`. The pieces here:
+//!
+//! - the codec ([`encode`] / [`decode`]) and [`M0Link`], transport-agnostic;
+//! - [`session`]: the handshake, keepalive and reconnect state machine,
+//!   pure (no I/O, no clock), with the handshake spelled out in its docs;
+//! - `rpmsg` (Linux only): the `/dev/rpmsg*` backend, an [`M0Channel`] over
+//!   `rpmsg_char`, which creates the endpoint through `/dev/rpmsg_ctrl0`;
+//! - the `catalyst-m0` daemon (`src/bin`): the one owner of that endpoint
+//!   at boot. It keeps the link up, writes `/run/catalyst/m0` for the status
+//!   page and answers `catalyst-m0 ping` over `/run/catalyst/m0.sock`.
+//!
+//! Until the M0 answers, the A7 side treats it as absent. Nothing here loads
+//! firmware (that is the `catalyst-arc-m0` kernel module).
 
-#![forbid(unsafe_code)]
+// Unsafe only in `rpmsg::sys`: the ioctl, poll and signal calls std lacks.
+#![deny(unsafe_code)]
 #![allow(clippy::needless_range_loop)]
 
 use core::fmt;
+
+#[cfg(target_os = "linux")]
+pub mod rpmsg;
+pub mod session;
 
 pub const MAGIC: [u8; 2] = [0x4D, 0x30]; // "M0"
 pub const VERSION: u8 = 1;

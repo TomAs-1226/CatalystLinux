@@ -210,11 +210,21 @@ None of this has run on hardware yet. Work through the steps in order; each one 
    ```sh
    ls /dev/rpmsg*; cat /sys/class/rpmsg/*/name
    ```
-   Expect `rpmsg_ctrl0`, plus one `rpmsgN` whose name is `rpmsg-raw`. If it is missing, check
-   `dmesg | grep -E 'rpmsg|mailbox'`. The M0's `state` stuck at `waiting-for-rpmsg` means Linux's kick did
-   not arrive. `linked` with no device means the name-service announcement did not reach Linux: check the
-   mailbox B2A direction.
+   Expect `rpmsg_ctrl0` plus `rpmsgN` devices named `rpmsg-raw`: the one `catalyst-m0` made through
+   `rpmsg_ctrl0` (the handshake needs it: Linux kicks the M0 only when it sends, and nothing is announced
+   before that kick), and, once the M0 has announced, the one `rpmsg_char` made for the announcement.
+   If none appears, check `dmesg | grep -E 'rpmsg|mailbox'` and `logread | grep catalyst-m0`. The M0's
+   `state` stuck at `waiting-for-rpmsg` with `catalyst-m0` running means Linux's kick did not arrive
+   (`devmem 0xff293004 32` shows the A2B status bit Linux waits on). `linked` with `a7_addr 0` means the
+   M0 never received a frame after announcing; `linked` with the daemon still `handshaking` means its
+   answers do not reach Linux: check the mailbox B2A direction.
 4. **Frames**
+   ```sh
+   catalyst-m0 ping 5
+   ```
+   Round trips through the daemon (TIME_SYNC, matched by echo). `m0ctl` needs the endpoint to itself and
+   the M0 answers only the address that spoke last, so stop the daemon first
+   (`rc-service catalyst-m0 stop`) before:
    ```sh
    m0ctl ping
    ```
@@ -232,8 +242,8 @@ None of this has run on hardware yet. Work through the steps in order; each one 
    `dir` flipping with the direction, and `period` shrinking as it speeds up. The summary line must report
    0 bad frames and 0 seq gaps. `overrun` in `TELEMETRY` rising means illegal transitions: noise, or an
    edge rate above the ~5 kHz quadrature cycle rate (20 kHz sampling).
-6. **m0-link**: once m0-link has a `/dev/rpmsgN` backend, the same `PING`/`START_ACQ` from Rust must give the
-   same frames as `m0ctl` (the xcheck already proves the bytes).
+6. **m0-link**: `catalyst-m0` (m0-link's `/dev/rpmsgN` backend) sends the same bytes as `m0ctl` (the xcheck
+   proves the codec); `cat /run/catalyst/m0` shows its state, frame counts and last round trip.
 7. **Silence**: stop all senders for 5 s. `tx_frames` in `status` stops increasing. The next `m0ctl ping`
    resumes it.
 8. **Restart** (experimental):
@@ -257,10 +267,6 @@ What only the board can prove:
 
 ## Known issues
 
-- **m0-link** (not changed here; another agent owns it):
-  - Its unit tests use `imu_hz: 1000` for `u8` fields, so they do not compile. The library itself compiles.
-  - `Msg::Ack` decodes both 0x04 and 0x85 but always encodes 0x04, so `ACK_M0` cannot round-trip.
-  - It has no `/dev/rpmsg` backend yet.
-  - `next_imu` drops non-IMU frames.
+- **m0-link**: `next_imu` drops non-IMU frames (use `try_recv` to see them).
 - **CPU load is a lower bound**: gaps shorter than 50 µs count as idle.
 - **`restart` after rpmsg is up** leaves Linux's virtio state stale. Linux sends no new handshake.

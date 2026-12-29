@@ -312,7 +312,7 @@ function drawTrail(ok){
 }
 
 // ---- state ----
-const state = { sim:false, ws:null, live:false, hello:null, helloAt:0, snap:null, can:null, lastFrame:0, alerts:[], benchEnabled:false, reconnect:null };
+const state = { sim:false, ws:null, live:false, hello:null, helloAt:0, snap:null, can:null, m0:null, lastFrame:0, alerts:[], benchEnabled:false, reconnect:null };
 
 // ---- health: worst of the counted subsystems (fusion, flow, vision, M0 are informational) ----
 const RANK = {ok:0, off:0, warn:1, fault:2};
@@ -341,7 +341,9 @@ function health(){
     add(m.flow.present ? 'flow 读取' : 'flow 关', m.flow.present ? 'ok' : 'off', false);
     add(m.vision.present ? 'vision 在线' : 'vision 无', m.vision.present ? 'ok' : 'off', false);
   }
-  if (state.hello) add(state.hello.m0_present ? 'm0 在线' : 'm0 无固件', state.hello.m0_present ? 'ok' : 'off', false);
+  const m0 = state.m0;
+  if (m0) add(m0.linked ? 'm0 在线' + (m0.rtt_us != null ? ' · ' + fmt(num(m0.rtt_us) / 1000, 1) + ' ms' : '') : m0.present ? 'm0 ' + str(m0.state) : 'm0 无固件', m0.linked ? 'ok' : 'off', false);
+  else if (state.hello) add(state.hello.m0_present ? 'm0 在线' : 'm0 无固件', state.hello.m0_present ? 'ok' : 'off', false);
   const now = Date.now() / 1000;
   for (const a of state.alerts){
     if (a.source === 'bench' || now - a.rx > RECENT_S) continue;
@@ -371,9 +373,18 @@ function renderHello(h){
   [['board', h.board], ['soc', h.soc], ['arch', h.arch], ['hostname', h.hostname], ['ip', h.ip],
    ['neon', h.neon ? '有' : '没有'], ['m0', h.m0_present ? '在线' : '无固件 / 未应答'],
    ['benchmark', h.bench_enabled ? '已允许' : '板上关闭（TELEMETRYD_BENCH=1）']]
-    .forEach(([k, v]) => { const c = el('div'); c.appendChild(el('div', 'k', k)); c.appendChild(el('div', 'v', str(v))); kv.appendChild(c); });
+    .forEach(([k, v]) => { const c = el('div'); c.appendChild(el('div', 'k', k)); const vv = el('div', 'v', str(v)); if (k === 'm0') vv.id = 'vM0'; c.appendChild(vv); kv.appendChild(c); });
+  if (state.m0) renderM0(state.m0);
   $('sysTag').textContent = h.neon ? 'neon' : '';
   tickUptime();
+}
+// ---- m0: the Cortex-M0 link (contract §4a), once a second ----
+function renderM0(m0){
+  const v = $('vM0'); if (!v) return;
+  const n = x => x == null ? '--' : str(x);
+  v.textContent = !m0.present ? '无固件 / 未加载' :
+    str(m0.state) + ' · link_ups ' + n(m0.link_ups) + ' · a7 ' + n(m0.a7_addr) + ' · hb ' + n(m0.heartbeat) +
+    ' · 守护 ' + str(m0.daemon) + (m0.rtt_us != null ? ' · rtt ' + fmt(num(m0.rtt_us) / 1000, 2) + ' ms' : '');
 }
 function tickUptime(){
   const h = state.hello; if (!h) return;
@@ -522,6 +533,7 @@ function handleMsg(m){
       if (m.imu && m.pose && m.can && m.sys && m.flow && m.vision) renderSnapshot(m);
       break;
     case 'can': renderCan(m); break;
+    case 'm0': state.m0 = m; renderM0(m); break;
     case 'alert': { const a = m; addAlert({t: a.t, severity: a.severity, source: a.source, msg: a.msg, detail: a.detail}); break; }
     case 'bench': { const r = m; renderBench({t: r.t, results: r.results}, false); break; }
     case 'ping': break;
@@ -578,7 +590,7 @@ document.addEventListener('pointerdown', e => {
 // ---- simulated data (explicit only) ----
 let simTimer = null;
 function resetView(){
-  Object.values(sparks).forEach(s => s.reset()); trail.xy = []; state.snap = null; state.can = null; state.hello = null;
+  Object.values(sparks).forEach(s => s.reset()); trail.xy = []; state.snap = null; state.can = null; state.m0 = null; state.hello = null;
   state.alerts = []; clear($('alerts')); $('alerts').appendChild(el('div', 'empty', '暂无告警'));
   clear($('canTable')); $('canTable').appendChild(el('div', 'empty', '等待 CAN 数据…'));
   clear($('benchGrid')); $('benchTag').textContent = '--';

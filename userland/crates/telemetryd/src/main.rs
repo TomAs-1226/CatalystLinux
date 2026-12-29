@@ -551,7 +551,7 @@ fn hello(ctx: &Ctx, stream: &TcpStream) -> String {
         ip: stream.local_addr().map(|a| a.ip().to_string()).unwrap_or_default(),
         uptime_s: sysfs::uptime_s(root),
         neon: ctx.neon,
-        m0_present: sysfs::m0_present(root),
+        m0_present: telemetryd::m0::read(root, 0.0, now_s() as u64).linked,
         bench_enabled: ctx.bench_enabled,
     })
     .to_json()
@@ -765,6 +765,8 @@ fn publish_loop(
             if let Some((sev, msg)) = thermal.update(cur_sys.temp_c) {
                 hub.broadcast(&frame::sys_alert_json(now_s(), sev, msg));
             }
+            let t = now_s();
+            hub.broadcast(&telemetryd::m0::read(Path::new(ROOT), t, t as u64).to_json());
         }
         if now >= next_snap {
             next_snap += Duration::from_millis(100);

@@ -119,6 +119,8 @@ BR2_PACKAGE_CATALYST_NT_WEB=y
 BR2_PACKAGE_CATALYST_ARC_JOBS=y
 # The Cortex-M0 firmware (firmware/m0) and the module that loads and starts it.
 BR2_PACKAGE_CATALYST_ARC_M0=y
+# catalyst-m0: the A7 side of the M0 rpmsg link (handshake, keepalive, ping).
+BR2_PACKAGE_CATALYST_M0=y
 
 # --- the card ---
 BR2_TARGET_ROOTFS_EXT2=y

@@ -224,7 +224,8 @@ pub struct Hello {
     pub uptime_s: f64,
     /// `/proc/cpuinfo` 的 Features 里有 `neon`。
     pub neon: bool,
-    /// M0 固件已应答（存在 `/dev/rpmsgN` 端点）。目前没有 M0 固件，板上为 false。
+    /// 连接时 M0 链路已通：固件 linked 且 catalyst-m0 收到应答（同 `m0` 消息的
+    /// `linked`，见 [`crate::m0`]）。实时状态看每秒一条的 `m0` 消息。
     pub m0_present: bool,
     /// 后端是否接受 `start_bench`（默认关：benchmark 会占满 3 个核）。
     pub bench_enabled: bool,

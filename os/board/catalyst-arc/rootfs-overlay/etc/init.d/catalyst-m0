@@ -1,0 +1,33 @@
+#!/sbin/openrc-run
+# catalyst-m0: the A7's side of the rpmsg link to the Cortex-M0. The M0
+# firmware (loaded by catalyst-arc-m0.ko in catalyst-late) waits for Linux to
+# speak first; this makes the "rpmsg-raw" endpoint through /dev/rpmsg_ctrl0,
+# pings until the M0 answers (its status page then shows state linked,
+# link_ups >= 1, a7_addr != 0), keeps the link alive and reconnects if the
+# device goes away. It is the only program that talks to the M0: others ask
+# it (`catalyst-m0 ping`, `catalyst-m0 status`) over /run/catalyst/m0.sock,
+# and the status page reads /run/catalyst/m0.
+#
+# On by default. Without M0 firmware it just keeps retrying, slowly.
+# What it prints goes to the system log (`logread | grep catalyst-m0`).
+
+description="Catalyst Arc M0 rpmsg link (catalyst-m0)"
+supervisor=supervise-daemon
+command=/usr/sbin/catalyst-m0
+command_args="run"
+pidfile=/run/catalyst-m0.pid
+respawn_delay=3
+respawn_max=0
+output_logger="logger -t catalyst-m0"
+error_logger="logger -t catalyst-m0 -p user.err"
+
+depend() {
+	need catalyst-early
+	after catalyst-late
+	before catalyst-telemetryd
+}
+
+stop() {
+	[ -e "$pidfile" ] || return 0
+	default_stop
+}

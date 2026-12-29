@@ -22,6 +22,7 @@ pub mod frame;
 pub mod hardware;
 pub mod http;
 pub mod hub;
+pub mod m0;
 pub mod message;
 pub mod sysfs;
 

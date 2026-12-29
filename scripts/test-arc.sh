@@ -30,6 +30,8 @@
 # 12. catalyst-imu: started at boot before the IMU's readers; leaves a bound
 #     IMU alone; otherwise opens exactly SPI1's two clock gates and rebinds
 #     spi1.0 once; does nothing on a board without spi1.0.
+# 13. catalyst-m0: built, installed where its service runs it, started at boot
+#     after the M0's loader (catalyst-late), the only owner of the endpoint.
 # (arc-run, the .arc runtime, is userland/crates/arc-runtime: `cargo test`;
 # the CAN prober's decisions are userland/crates/arc-can's `cargo test`;
 # catalyst-cpu's are userland/crates/arc-cpu's.)
@@ -56,7 +58,8 @@ if command -v shellcheck >/dev/null 2>&1; then
 	if shellcheck -s sh -S error "$OV"/etc/init.d/catalyst-can "$OV"/usr/sbin/catalyst-can-set \
 		"$OV"/usr/bin/catalyst-status "$OV"/etc/init.d/catalyst-ghostd "$OV"/etc/init.d/catalyst-arc-run \
 		"$OV"/etc/init.d/catalyst-telemetryd "$OV"/etc/init.d/catalyst-perf "$OV"/usr/lib/catalyst/cpus.sh \
-		"$OV"/etc/init.d/catalyst-arc-jobs "$OV"/etc/init.d/catalyst-nt-web "$OV"/etc/init.d/catalyst-demo; then
+		"$OV"/etc/init.d/catalyst-arc-jobs "$OV"/etc/init.d/catalyst-nt-web "$OV"/etc/init.d/catalyst-demo \
+		"$OV"/etc/init.d/catalyst-m0; then
 		ok "shellcheck (errors) on the Arc scripts"
 	else
 		bad "shellcheck"
@@ -650,6 +653,45 @@ fi
 rm -rf "$S/bus/spi/devices/spi1.0" "$S/bus/iio/devices/iio:device1"
 imu "$S"
 if [ ! -e "$T/devmem.log" ]; then ok "catalyst-imu does nothing without spi1.0"; else bad "catalyst-imu without spi1.0"; fi
+
+# --- 13. catalyst-m0: the A7 side of the M0 link ---
+M0S="$OV/etc/init.d/catalyst-m0"
+M0MK="$HERE/os/package/catalyst-m0/catalyst-m0.mk"
+if head -n 1 "$M0S" 2>/dev/null | grep -q '^#!/sbin/openrc-run'; then ok "catalyst-m0: an OpenRC script"; else bad "catalyst-m0: no OpenRC script"; fi
+if grep -q "etc/init.d/catalyst-m0 " "$PB" && grep -qx "link default catalyst-m0" "$PB"; then
+	ok "catalyst-m0: made executable and started at boot by post-build"
+else
+	bad "catalyst-m0: post-build must chmod and link it"
+fi
+if [ "$(sed -n '/^link default catalyst-late$/=' "$PB")" -lt "$(sed -n '/^link default catalyst-m0$/=' "$PB")" ] \
+	&& grep -q 'after catalyst-late' "$M0S"; then
+	ok "catalyst-m0 starts after catalyst-late loads the M0"
+else
+	bad "catalyst-m0 must come after catalyst-late"
+fi
+if grep -q '^command=/usr/sbin/catalyst-m0$' "$M0S" && grep -q 'TARGET_DIR)/usr/sbin/catalyst-m0' "$M0MK" \
+	&& grep -q -- '-p m0-link --bin catalyst-m0' "$M0MK"; then
+	ok "catalyst-m0: the service runs the binary the package installs"
+else
+	bad "catalyst-m0: service command and package install path differ"
+fi
+if grep -qx 'BR2_PACKAGE_CATALYST_M0=y' "$HERE/os/configs/catalyst_arc_defconfig" \
+	&& grep -q 'package/catalyst-m0/Config.in' "$HERE/os/Config.in"; then
+	ok "catalyst-m0: in the image by default"
+else
+	bad "catalyst-m0: not selected in catalyst_arc_defconfig / os/Config.in"
+fi
+if [ "$(cd "$HERE" && git ls-files -s os/board/catalyst-arc/rootfs-overlay/etc/init.d/catalyst-m0 | cut -c1-6)" = 100755 ]; then
+	ok "catalyst-m0: executable in git"
+else
+	bad "catalyst-m0: not executable in git"
+fi
+if grep -qx 'CONFIG_RPMSG_CHAR=y' "$HERE/os/board/catalyst-arc/linux.fragment" \
+	&& grep -qx 'CONFIG_RPMSG_CTRL=y' "$HERE/os/board/catalyst-arc/linux.fragment"; then
+	ok "kernel: rpmsg_char and rpmsg_ctrl built in (/dev/rpmsg_ctrl0, /dev/rpmsgN)"
+else
+	bad "kernel: catalyst-m0 needs CONFIG_RPMSG_CHAR and CONFIG_RPMSG_CTRL"
+fi
 
 echo
 if [ "$fail" -eq 0 ]; then echo "test-arc: all passed"; else echo "test-arc: $fail failed"; exit 1; fi

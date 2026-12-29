@@ -1,0 +1,13 @@
+config BR2_PACKAGE_CATALYST_M0
+	bool "catalyst-m0"
+	depends on BR2_PACKAGE_HOST_RUSTC_TARGET_ARCH_SUPPORTS
+	select BR2_PACKAGE_HOST_RUSTC
+	help
+	  catalyst-m0 (userland/crates/m0-link): the A7's side of the
+	  rpmsg link to the Catalyst Arc's Cortex-M0. At boot it makes
+	  the "rpmsg-raw" endpoint through /dev/rpmsg_ctrl0, completes
+	  the handshake with the M0 firmware (catalyst-arc-m0), keeps the
+	  link alive and reconnects when the device goes away. It writes
+	  /run/catalyst/m0 for the status page and answers
+	  `catalyst-m0 ping` / `catalyst-m0 status` over
+	  /run/catalyst/m0.sock.

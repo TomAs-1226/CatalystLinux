@@ -16,7 +16,7 @@ for f in etc/init.d/catalyst-early etc/init.d/catalyst-late etc/init.d/catalyst-
 	etc/init.d/catalyst-can etc/init.d/catalyst-ghostd etc/init.d/catalyst-arc-run \
 	etc/init.d/catalyst-telemetryd etc/init.d/catalyst-perf \
 	etc/init.d/catalyst-arc-jobs etc/init.d/catalyst-ledd \
-	etc/init.d/catalyst-nt-web etc/init.d/catalyst-demo etc/init.d/catalyst-imu \
+	etc/init.d/catalyst-nt-web etc/init.d/catalyst-demo etc/init.d/catalyst-imu etc/init.d/catalyst-m0 \
 	usr/sbin/catalyst-grow-data usr/sbin/catalyst-net usr/sbin/catalyst-ssh-toggle usr/sbin/catalyst-usb \
 	usr/sbin/catalyst-can-set usr/bin/catalyst-status; do
 	chmod 0755 "$TARGET_DIR/$f"
@@ -29,7 +29,8 @@ mkdir -p "$TARGET_DIR/data"
 #   boot      catalyst-early (clock, /tmp, /data)
 #   default   catalyst-late (name, log, hotplug, drivers), the serial login,
 #             Ethernet, SSH, the USB-C gadget, compressed swap, the CPU's
-#             clock and core plan (catalyst-perf, before what follows), the CAN bus,
+#             clock and core plan (catalyst-perf, before what follows), the
+#             link to the Cortex-M0 (catalyst-m0), the CAN bus,
 #             the IMU check (catalyst-imu: rebinds the IMU once if it did not come up),
 #             Catalyst Ghost (which stays off until /data/catalyst/ghostd.conf
 #             turns it on), the robot program (/data/catalyst/autorun.arc,
@@ -57,6 +58,7 @@ link default catalyst-ssh
 link default catalyst-usb
 link default catalyst-zram
 link default catalyst-perf
+link default catalyst-m0
 link default catalyst-can
 link default catalyst-imu
 link default catalyst-ghostd
